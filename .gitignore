@@ -24,7 +24,10 @@ data/
 .env
 
 # Editors and OS files
-.vscode/
+.vscode/*
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
 .idea/
 *.swp
 .DS_Store

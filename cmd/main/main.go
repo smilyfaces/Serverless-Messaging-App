@@ -4,10 +4,17 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
+const APPNAME string = "MessagingApp"
+
 func main() {
+
+	//Check Folder Structure/Create Folder Prereqs and Set Path
+	PATH, _ := dataDir()
+	fmt.Println("Current Path: ", PATH)
 	reader := bufio.NewReader(os.Stdin)
 
 	running := true
@@ -17,7 +24,7 @@ func main() {
 		fmt.Println("3. Recover Account Using Identity Phrase")
 		fmt.Println("q. Quit")
 		fmt.Print("Choose an option: ")
-		line, err := reader.ReadString('n')
+		line, err := reader.ReadString('\n')
 
 		if err != nil {
 			fmt.Println("Error!", err)
@@ -37,7 +44,21 @@ func main() {
 		default:
 			fmt.Println("please choose a valid option")
 		}
+	}
+}
 
+func dataDir() (string, error) {
+	path, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(path, APPNAME)
+
+	for _, sub := range []string{"messages", "keys", "devices"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
+			return "", err
+		}
 	}
 
+	return dir, nil
 }

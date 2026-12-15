@@ -1,0 +1,23 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build",
+      "type": "shell",
+      "command": "go build -o bin/main.exe ./cmd/main",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "run",
+      "type": "shell",
+      "command": "./bin/main.exe",
+      "dependsOn": "build"
+    },
+    {
+      "label": "test",
+      "type": "shell",
+      "command": "go test ./..."
+    }
+  ]
+}
