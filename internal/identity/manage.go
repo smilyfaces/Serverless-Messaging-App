@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -16,19 +17,22 @@ type Stored struct {
 	Name      string `json:"name"`
 	PublicKey []byte `json:"publicKey"` // []byte is written as base64 text
 	Seed      []byte `json:"seed"`
+	DeviceKey []byte `json:"deviceKey"`
 }
 
-func Save(path string, name string, priv ed25519.PrivateKey) error {
+func SaveIdentity(path string, name string, priv ed25519.PrivateKey, device *ecdh.PrivateKey) error {
 	// Get the public key and the 32-byte seed from the private key
 	pub := priv.Public().(ed25519.PublicKey)
 	seed := priv.Seed()
+	privDevice := device.Bytes()
 
 	// Fill in the struct that will be written to the file
 	stored := Stored{
-		Version:   1,
+		Version:   2,
 		Name:      name,
 		PublicKey: pub,
 		Seed:      seed,
+		DeviceKey: privDevice,
 	}
 
 	// Convert the struct to indented JSON text
@@ -55,43 +59,48 @@ func Save(path string, name string, priv ed25519.PrivateKey) error {
 
 var ErrNoIdentity = errors.New("no identity file")
 
-func Load(path string) (Stored, ed25519.PrivateKey, error) {
+func LoadIdentity(path string) (Stored, ed25519.PrivateKey, *ecdh.PrivateKey, error) {
 	var s Stored
 
 	//check if json file exists
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return s, nil, ErrNoIdentity
+		return s, nil, nil, ErrNoIdentity
 	}
 	if err != nil {
-		return s, nil, err
+		return s, nil, nil, err
 	}
 
 	//check if json file is valid
 	err = json.Unmarshal(data, &s)
 	if err != nil {
-		return s, nil, fmt.Errorf("identity file is corrupted: %w", err)
+		return s, nil, nil, fmt.Errorf("identity file is corrupted: %w", err)
 	}
 
 	// 3. Are the fields sensible?
-	if s.Version != 1 {
-		return s, nil, fmt.Errorf("unsupported version %d", s.Version)
+	if s.Version != 2 {
+		return s, nil, nil, fmt.Errorf("unsupported version %d", s.Version)
 	}
 	if len(s.Seed) != ed25519.SeedSize || len(s.PublicKey) != ed25519.PublicKeySize {
-		return s, nil, errors.New("identity file has wrong key sizes")
+		return s, nil, nil, errors.New("identity file has wrong key sizes")
 	}
 
 	// 4. Does the seed rebuild the stored public key?
 	priv := ed25519.NewKeyFromSeed(s.Seed)
 	pub := priv.Public().(ed25519.PublicKey)
 	if !pub.Equal(ed25519.PublicKey(s.PublicKey)) {
-		return s, nil, errors.New("public key does not match seed")
+		return s, nil, nil, errors.New("public key does not match seed")
 	}
 
-	return s, priv, nil
+	deviceKey, err := ecdh.X25519().NewPrivateKey(s.DeviceKey)
+	if err != nil {
+		return s, nil, nil, fmt.Errorf("device key not valid: %w", err)
+	}
+
+	return s, priv, deviceKey, nil
 }
 
-func Clear(path string) {
+func ClearIdentity(path string) {
 	err := os.Remove(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		fmt.Println("No account to clear.")

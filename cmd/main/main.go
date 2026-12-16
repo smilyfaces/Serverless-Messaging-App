@@ -20,7 +20,7 @@ func main() {
 		reader := bufio.NewReader(os.Stdin)
 		keyPath := filepath.Join(PATH, "keys", "identity.json")
 
-		stored, _, err := identity.Load(keyPath)
+		stored, _, _, err := identity.LoadIdentity(keyPath)
 		if errors.Is(err, identity.ErrNoIdentity) {
 			loginMenu(reader, PATH)
 		} else if err != nil {
@@ -93,7 +93,7 @@ func accountMenu(reader *bufio.Reader, keyPath string) {
 			confirm := strings.ToLower(strings.TrimSpace(line))
 
 			if confirm == "y" {
-				identity.Clear(keyPath)
+				identity.ClearIdentity(keyPath)
 				os.Exit(0)
 			}
 		case "b":
@@ -150,6 +150,12 @@ func loginMenu(reader *bufio.Reader, PATH string) {
 				confirm = strings.ToLower(strings.TrimSpace(line))
 			}
 
+			deviceKey, err := identity.NewDeviceKey()
+			if err != nil {
+				fmt.Println("Failed to Generate Device Key: ", err)
+				return
+			}
+
 			fmt.Print("Please Enter A Displayname: ")
 			username, err := reader.ReadString('\n')
 			username = strings.ToLower(strings.TrimSpace(username))
@@ -161,7 +167,7 @@ func loginMenu(reader *bufio.Reader, PATH string) {
 
 			//saves user key, username, and private seed
 			keyPath := filepath.Join(PATH, "keys", "identity.json")
-			err = identity.Save(keyPath, username, privateKey)
+			err = identity.SaveIdentity(keyPath, username, privateKey, deviceKey)
 			if err != nil {
 				fmt.Println("save failed:", err)
 			}
@@ -188,6 +194,13 @@ func loginMenu(reader *bufio.Reader, PATH string) {
 				return
 			}
 
+			//create random devicekey
+			deviceKey, err := identity.NewDeviceKey()
+			if err != nil {
+				fmt.Println("Failed to Generate Device Key: ", err)
+				return
+			}
+
 			//TODO Message, Friendlist, and Username Recovery (Using node network to send request for messages, usernames, devices, and so on) retrives any messages or friends as they log on (use DHT for offline recovery)
 			fmt.Println("Account Succesfully Recovered!")
 			fmt.Print("Please Enter A Displayname: ")
@@ -200,7 +213,7 @@ func loginMenu(reader *bufio.Reader, PATH string) {
 			}
 
 			//saves user key, username, and private seed
-			err = identity.Save(keyPath, username, privateKey)
+			err = identity.SaveIdentity(keyPath, username, privateKey, deviceKey)
 			if err != nil {
 				fmt.Println("save failed:", err)
 			}
