@@ -23,3 +23,8 @@ seed is encrypted and public key is kept public
 
 Recovery Is done by doing the reverse, taking the phrase and generating the key instead of generating the phrase independently
 Other Account recovery functionality needs to be implimented, but that will be implimented as other features are added
+
+# Device Key, Certificate, and Device List
+
+# Seed Encryption
+

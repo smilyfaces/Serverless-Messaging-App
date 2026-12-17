@@ -8,12 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/term"
 )
 
 const APPNAME string = "MessagingApp"
+const minPassphraseLen int = 8
 
 // ---------------------------------------------------------------------------
 // Navigation
@@ -46,6 +50,7 @@ type app struct {
 	dataDir    string
 	keyPath    string
 	devicePath string
+	passphrase string
 }
 
 // ---------------------------------------------------------------------------
@@ -64,7 +69,7 @@ func main() {
 	a := &app{
 		in:         bufio.NewReader(os.Stdin),
 		dataDir:    dir,
-		keyPath:    filepath.Join(dir, "keys", "identity.json"),
+		keyPath:    filepath.Join(dir, "keys", "identity.key"),
 		devicePath: filepath.Join(dir, "devices", "device_list.json"),
 	}
 
@@ -78,34 +83,71 @@ func main() {
 	}
 }
 
-// start picks the first menu based on what LoadIdentity reports.
+const maxUnlockAttempts = 5
+
 func (a *app) start() nav {
-	stored, privateKey, deviceKey, err := identity.LoadIdentity(a.keyPath)
-
-	// A switch with no value ("switch {") runs the first case that is true.
-	// errors.Is also matches errors that were wrapped with fmt.Errorf("...: %w", err).
-	switch {
-	case err == nil:
-		fmt.Println("Welcome back", stored.Name+"#"+identity.Tag(stored.PublicKey))
-		return a.checkDeviceList(stored, privateKey, deviceKey)
-
-	case errors.Is(err, identity.ErrNotFound):
+	_, err := os.Stat(a.keyPath)
+	if errors.Is(err, fs.ErrNotExist) {
 		return a.loginMenu()
-
-	// Suggestion: export a sentinel like
-	//     var ErrUnsupportedVersion = errors.New("unsupported identity file version")
-	// from the identity package, return it (wrapped with %w) from the version
-	// check, and add a case here with a friendlier message, e.g.
-	//     case errors.Is(err, identity.ErrUnsupportedVersion):
-	//         fmt.Println("Your identity file is from an older version of the app.")
-	//         return a.recoveryMenu()
-
-	default:
-		// Anything else means the file exists but can't be used: corrupt,
-		// old format, bad permissions... Offer a way out instead of looping.
-		fmt.Println("Problem with identity file:", err)
+	}
+	if err != nil {
+		// Exists but can't be checked, e.g. a permissions problem.
+		fmt.Println("Could not access identity file:", err)
 		return a.recoveryMenu()
 	}
+
+	if a.passphrase != "" {
+		stored, privateKey, deviceKey, err := identity.LoadIdentity(a.keyPath, a.passphrase)
+		if err == nil {
+			return a.enter(stored, privateKey, deviceKey)
+		}
+		a.passphrase = ""
+	}
+
+	for attempt := 1; attempt <= maxUnlockAttempts; attempt++ {
+		phrase, err := a.readPassphrase("Passphrase (or q to go back): ")
+		if err != nil {
+			return inputFailed(err)
+		}
+		if phrase == "q" {
+			return a.recoveryMenu()
+		}
+
+		stored, privateKey, deviceKey, err := identity.LoadIdentity(a.keyPath, phrase)
+		switch {
+		case err == nil:
+			a.passphrase = phrase // needed later to re-encrypt on save
+			return a.enter(stored, privateKey, deviceKey)
+
+		case errors.Is(err, identity.ErrWrongPassphrase):
+			fmt.Printf("Wrong passphrase (%d/%d)\n", attempt, maxUnlockAttempts)
+			continue
+
+		case errors.Is(err, identity.ErrNotFound):
+			// Shouldn't happen since the caller checked, but the file
+			// could vanish in between.
+			return a.loginMenu()
+
+		default:
+			// Corrupt file, old format, bad permissions: retrying won't help.
+			fmt.Println("Problem with identity file:", err)
+			return a.recoveryMenu()
+		}
+	}
+
+	fmt.Println("Too many failed attempts.")
+	return a.recoveryMenu()
+}
+
+// readPassphrase reads a line without echoing it to the terminal.
+func (a *app) readPassphrase(prompt string) (string, error) {
+	fmt.Print(prompt)
+	b, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Println() // the user's Enter isn't echoed
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -123,7 +165,7 @@ func (a *app) loginMenu() nav {
 
 // recoveryMenu is shown when identity.json exists but couldn't be loaded.
 func (a *app) recoveryMenu() nav {
-	return a.runMenu("Identity file problem", []menuOption{
+	return a.runMenu("Recovery Options", []menuOption{
 		{"1", "Restore From Recovery Phrase", a.restoreIdentity},
 		{"2", "Delete Identity File And Start Fresh", a.deleteAndStartFresh},
 		{"q", "Quit", func() nav { return quit }},
@@ -207,6 +249,11 @@ func (a *app) todo(feature string) func() nav {
 // Actions
 // ---------------------------------------------------------------------------
 
+func (a *app) enter(stored identity.Stored, privateKey ed25519.PrivateKey, deviceKey *ecdh.PrivateKey) nav {
+	fmt.Println("Welcome back", stored.Name+"#"+identity.Tag(stored.PublicKey))
+	return a.checkDeviceList(stored, privateKey, deviceKey)
+}
+
 func (a *app) createIdentity() nav {
 	phrase, privateKey, err := identity.GenerateNewKey()
 	if err != nil {
@@ -262,11 +309,42 @@ func (a *app) finishSetup(privateKey ed25519.PrivateKey) nav {
 		return inputFailed(err)
 	}
 
+	var phrase string
+	for {
+		phrase, err = a.readPassphrase("Please Enter a Passphrase (this will be used to login on startup): ")
+		if err != nil {
+			return inputFailed(err)
+		}
+		if len(phrase) < minPassphraseLen {
+			fmt.Printf("Passphrase must be at least %d characters.\n", minPassphraseLen)
+			continue
+		}
+
+		confirmPhrase, err := a.readPassphrase("Please Confirm Your Passphrase: ")
+		if err != nil {
+			return inputFailed(err)
+		}
+		if phrase == confirmPhrase {
+			break
+		}
+
+		ok, err := a.confirm("Passphrases did not match. Retry? (n cancels setup and discards this identity) (y/n)")
+		if err != nil {
+			return inputFailed(err)
+		}
+		if !ok {
+			fmt.Println("Setup cancelled. Nothing was saved.")
+			return stay
+		}
+	}
+
 	// Saves username, identity seed, and device key.
-	if err := identity.SaveIdentity(a.keyPath, username, privateKey, deviceKey); err != nil {
+	if err := identity.SaveIdentity(a.keyPath, phrase, username, privateKey, deviceKey); err != nil {
 		fmt.Println("Save failed:", err)
 		return stay // nothing was saved, so don't pretend we're logged in
 	}
+
+	a.passphrase = phrase
 
 	fmt.Println("Identity saved to", filepath.Dir(a.keyPath))
 
@@ -338,6 +416,7 @@ func (a *app) repairDeviceList(privateKey ed25519.PrivateKey, deviceKey *ecdh.Pr
 }
 
 func (a *app) logout() nav {
+	//confirmation
 	ok, err := a.confirm("Enter y to confirm logout (this account cannot be recovered without its phrase): ")
 	if err != nil {
 		return inputFailed(err)
@@ -345,10 +424,21 @@ func (a *app) logout() nav {
 	if !ok {
 		return stay
 	}
-	// TODO: ClearIdentity returns nothing, so a failed delete goes unnoticed.
-	// Consider having it return the error from os.Remove and checking it here.
-	identity.ClearDevices(a.devicePath)
-	identity.ClearIdentity(a.keyPath)
+
+	//clear devices
+	err = identity.ClearDevices(a.devicePath)
+	if err != nil && !errors.Is(err, identity.ErrNotFound) {
+		fmt.Println("Error clearing devices:", err)
+		return stay
+	}
+
+	//clear identity
+	err = identity.ClearIdentity(a.keyPath)
+	if err != nil && !errors.Is(err, identity.ErrNotFound) {
+		fmt.Println("Error clearing identity:", err)
+		return stay
+	}
+	a.passphrase = ""
 	fmt.Println("Logged out.")
 	return restart // startup will now find no identity and show the login menu
 }
@@ -361,10 +451,24 @@ func (a *app) deleteAndStartFresh() nav {
 	if !ok {
 		return stay
 	}
-	// TODO: ClearIdentity returns nothing, so a failed delete goes unnoticed.
-	// Consider having it return the error from os.Remove and checking it here.
-	identity.ClearIdentity(a.keyPath)
+
+	//clear devices
+	err = identity.ClearDevices(a.devicePath)
+	if err != nil && !errors.Is(err, identity.ErrNotFound) {
+		fmt.Println("Error clearing devices:", err)
+		return stay
+	}
+	fmt.Println("Device file deleted.")
+	//clear identity
+	err = identity.ClearIdentity(a.keyPath)
+	if err != nil && !errors.Is(err, identity.ErrNotFound) {
+		fmt.Println("Error clearing identity:", err)
+		return stay
+	}
+
 	fmt.Println("Identity file deleted.")
+
+	a.passphrase = ""
 	return restart
 }
 

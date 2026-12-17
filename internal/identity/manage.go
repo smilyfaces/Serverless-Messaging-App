@@ -20,7 +20,7 @@ type Stored struct {
 	DeviceKey []byte `json:"deviceKey"`
 }
 
-func SaveIdentity(path string, name string, priv ed25519.PrivateKey, device *ecdh.PrivateKey) error {
+func SaveIdentity(path string, passPhrase string, name string, priv ed25519.PrivateKey, device *ecdh.PrivateKey) error {
 	// Get the public key and the 32-byte seed from the private key
 	pub := priv.Public().(ed25519.PublicKey)
 	seed := priv.Seed()
@@ -35,7 +35,16 @@ func SaveIdentity(path string, name string, priv ed25519.PrivateKey, device *ecd
 		DeviceKey: privDevice,
 	}
 
-	err := writeJSON(path, stored, 0o600)
+	data, err := json.MarshalIndent(stored, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to marshal file: %w", err)
+	}
+
+	encrypted, err := encrypt(passPhrase, data)
+	if err != nil {
+		return fmt.Errorf("unable to encrypt data: %w", err)
+	}
+	err = writeFileAtomic(path, encrypted, 0o600)
 	if err != nil {
 		return fmt.Errorf("saving device identity: %w", err)
 	}
@@ -45,7 +54,7 @@ func SaveIdentity(path string, name string, priv ed25519.PrivateKey, device *ecd
 
 var ErrNotFound = errors.New("file note found: ")
 
-func LoadIdentity(path string) (Stored, ed25519.PrivateKey, *ecdh.PrivateKey, error) {
+func LoadIdentity(path string, passPhrase string) (Stored, ed25519.PrivateKey, *ecdh.PrivateKey, error) {
 	var s Stored
 
 	//check if json file exists
@@ -57,13 +66,18 @@ func LoadIdentity(path string) (Stored, ed25519.PrivateKey, *ecdh.PrivateKey, er
 		return Stored{}, nil, nil, err
 	}
 
+	plaintext, err := decrypt(passPhrase, data)
+	if err != nil {
+		return Stored{}, nil, nil, fmt.Errorf("decrypting file: %w", err)
+	}
+
 	//check if json file is valid
-	err = json.Unmarshal(data, &s)
+	err = json.Unmarshal(plaintext, &s)
 	if err != nil {
 		return Stored{}, nil, nil, fmt.Errorf("file %s is corrupted: %w", filepath.Base(path), err)
 	}
 
-	// 3. Are the fields sensible?
+	//Are the fields sensible?
 	if s.Version != 2 {
 		return Stored{}, nil, nil, fmt.Errorf("unsupported version %d", s.Version)
 	}
@@ -71,7 +85,7 @@ func LoadIdentity(path string) (Stored, ed25519.PrivateKey, *ecdh.PrivateKey, er
 		return Stored{}, nil, nil, errors.New("identity file has wrong key sizes")
 	}
 
-	// 4. Does the seed rebuild the stored public key?
+	//Does the seed rebuild the stored public key?
 	priv := ed25519.NewKeyFromSeed(s.Seed)
 	pub := priv.Public().(ed25519.PublicKey)
 	if !pub.Equal(ed25519.PublicKey(s.PublicKey)) {
@@ -86,25 +100,25 @@ func LoadIdentity(path string) (Stored, ed25519.PrivateKey, *ecdh.PrivateKey, er
 	return s, priv, deviceKey, nil
 }
 
-func ClearIdentity(path string) {
+func ClearIdentity(path string) error {
 	err := os.Remove(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		fmt.Println("No account to clear.")
+		return fmt.Errorf("Could not delete account: %w", ErrNotFound)
 	} else if err != nil {
-		fmt.Println("Could not delete account:", err)
+		return fmt.Errorf("Could not delete account: %w", err)
 	} else {
-		fmt.Println("Account cleared.")
+		return nil
 	}
 }
 
-func ClearDevices(path string) {
+func ClearDevices(path string) error {
 	err := os.Remove(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		fmt.Println("No list to clear.")
+		return fmt.Errorf("Could not delete device list: %w", ErrNotFound)
 	} else if err != nil {
-		fmt.Println("Could not delete device list:", err)
+		return fmt.Errorf("Could not delete device list: %w", err)
 	} else {
-		fmt.Println("Devices cleared.")
+		return nil
 	}
 }
 
@@ -169,12 +183,21 @@ func writeJSON(path string, value any, perm os.FileMode) error {
 	// Convert the struct to indented JSON text
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to marshal file: %w", err)
 	}
 
+	err = writeFileAtomic(path, data, perm)
+	if err != nil {
+		return fmt.Errorf("failed to save file: %w", err)
+	}
+
+	return nil
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	// Make sure the folder (e.g. keys/) exists
 	folder := filepath.Dir(path)
-	err = os.MkdirAll(folder, 0o700)
+	err := os.MkdirAll(folder, 0o700)
 	if err != nil {
 		return err
 	}
