@@ -2,16 +2,21 @@ package main
 
 import (
 	"Serverless-Messaging-App/internal/identity"
+	"Serverless-Messaging-App/internal/transport"
 	"bufio"
+	"context"
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 )
@@ -46,11 +51,14 @@ type menuOption struct {
 // app holds what every menu needs, so menus can be methods instead of
 // functions with ever-growing parameter lists.
 type app struct {
-	in         *bufio.Reader
-	dataDir    string
-	keyPath    string
-	devicePath string
-	passphrase string
+	in               *bufio.Reader
+	dataDir          string
+	keyPath          string
+	devicePath       string
+	passphrase       string
+	localHostAddress string
+	name             string
+	publicKey        []byte
 }
 
 // ---------------------------------------------------------------------------
@@ -67,10 +75,11 @@ func main() {
 	fmt.Println("Current Path:", dir)
 
 	a := &app{
-		in:         bufio.NewReader(os.Stdin),
-		dataDir:    dir,
-		keyPath:    filepath.Join(dir, "keys", "identity.key"),
-		devicePath: filepath.Join(dir, "devices", "device_list.json"),
+		in:               bufio.NewReader(os.Stdin),
+		dataDir:          dir,
+		keyPath:          filepath.Join(dir, "keys", "identity.key"),
+		devicePath:       filepath.Join(dir, "devices", "device_list.json"),
+		localHostAddress: "127.0.0.1:9000",
 	}
 
 	// Each pass re-reads the identity file and shows the menu that fits its
@@ -176,7 +185,16 @@ func (a *app) appMenu() nav {
 	return a.runMenu("Main menu", []menuOption{
 		{"1", "Friends", a.todo("friends")},
 		{"2", "Account", func() nav { return submenu(a.accountMenu()) }},
+		{"3", "Local Host Connection", func() nav { return submenu(a.tpcConnectionMenu()) }},
 		{"q", "Quit", func() nav { return quit }},
+	})
+}
+
+func (a *app) tpcConnectionMenu() nav {
+	return a.runMenu("Connection", []menuOption{
+		{"1", "Listen", a.listen},
+		{"2", "Dial", a.dial},
+		{"b", "Back", func() nav { return back }},
 	})
 }
 
@@ -251,7 +269,162 @@ func (a *app) todo(feature string) func() nav {
 
 func (a *app) enter(stored identity.Stored, privateKey ed25519.PrivateKey, deviceKey *ecdh.PrivateKey) nav {
 	fmt.Println("Welcome back", stored.Name+"#"+identity.Tag(stored.PublicKey))
+	a.name = stored.Name
+	a.publicKey = stored.PublicKey
 	return a.checkDeviceList(stored, privateKey, deviceKey)
+}
+
+func (a *app) dial() nav {
+	fmt.Println("dialing ", a.localHostAddress)
+	conn, err := transport.Dial(a.localHostAddress)
+	if err != nil {
+		fmt.Println("Failed to dial:", err)
+		return stay
+	}
+
+	fmt.Println("Susccesufully Etabilished Connection")
+
+	return a.localHostMessage(conn)
+}
+
+func (a *app) listen() nav {
+	fmt.Println("listening on", a.localHostAddress)
+
+	//waits for ctrl+c and passes it to acceptone
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	conn, err := transport.AcceptOne(ctx, a.localHostAddress)
+	stop()
+	if errors.Is(err, context.Canceled) {
+		fmt.Println("listen cancceled")
+		return stay
+	}
+	if err != nil {
+		fmt.Println("Failed to connect:", err)
+		return stay
+	}
+
+	fmt.Println("Susccesufully Etabilished Connection")
+
+	return a.localHostMessage(conn)
+}
+
+const readTimeout = 15 * time.Second
+const pingInterval = 15 * time.Second
+
+func (a *app) localHostMessage(conn net.Conn) nav {
+	defer conn.Close()
+
+	//username / hello exchange
+	user := a.name + "#" + identity.Tag(a.publicKey)
+	err := transport.WriteFrame(conn, transport.MsgHello, []byte(user))
+	if err != nil {
+		fmt.Println("error sending hello message:", err)
+		return stay
+	}
+
+	conn.SetReadDeadline(time.Now().Add(readTimeout))
+	msgType, msg, err := transport.ReadFrame(conn)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		fmt.Println("connection timed out")
+	}
+	if err != nil {
+		fmt.Println("error recieving message:", err)
+		return stay
+	}
+	if msgType != transport.MsgHello {
+		fmt.Println("invalid message type")
+		return stay
+	}
+
+	//peer username
+	peer := string(msg)
+	fmt.Println("Connected to", peer)
+
+	//creates signial channel
+	done := make(chan struct{})
+
+	//message loop
+	//read background loop
+	go func() {
+		defer close(done)
+		for {
+			conn.SetReadDeadline(time.Now().Add(readTimeout))
+			msgType, msg, err := transport.ReadFrame(conn)
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				fmt.Println("connection timed out")
+			}
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			if err != nil {
+				fmt.Println("connection error:", err)
+				return
+			}
+
+			switch {
+			case msgType == transport.MsgText:
+				fmt.Println(peer, ">>", string(msg))
+			default:
+				fmt.Println(">> unknown message type")
+			}
+		}
+	}()
+
+	// keepalive: send a ping regularly so the peer's read deadline doesn't expire
+	go func() {
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if err := transport.WriteFrame(conn, transport.MsgPing, nil); err != nil {
+					return // connection is gone; the reader will report it
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+
+	defer func() {
+		conn.Close()
+		<-done
+	}()
+
+	//write loop
+	for {
+		select {
+		case <-done:
+			fmt.Println("Peer disconnected.")
+			return stay
+		default:
+		}
+
+		msg, err := a.prompt("(/quit to quit) > ")
+		if err != nil {
+			return inputFailed(err)
+		}
+
+		if msg == "/quit" {
+			return stay
+		}
+
+		if msg == "" {
+			continue
+		}
+
+		err = transport.WriteFrame(conn, transport.MsgText, []byte(msg))
+		if err != nil {
+			fmt.Println("message failed to send:", err)
+			return stay
+		}
+	}
+
 }
 
 func (a *app) createIdentity() nav {
