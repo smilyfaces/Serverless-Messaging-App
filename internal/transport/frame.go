@@ -12,6 +12,7 @@ type MsgType byte
 const MsgHello MsgType = 1
 const MsgText MsgType = 2
 const MsgPing MsgType = 3
+const MsgHandshake MsgType = 4
 
 // 1 MiB
 const maxPayload = 1 << 20
