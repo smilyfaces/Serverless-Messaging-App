@@ -28,3 +28,24 @@ Other Account recovery functionality needs to be implimented, but that will be i
 
 # Seed Encryption
 
+# TCP framing and local host connection
+
+Client 1 creates a listener which claims a port (:9000) and runs the Accept() command to wait for a dial packet
+Client 2 sends a dial packet to the open port, when the OS sees the connection and the listener and connects the two, both clients make a net.conn, estabilishing the connection
+
+from there client 1 and client 2 can send messages between each other in the form of byte streams. Each message is framed with (length, version, type, payload) and os sends them along
+
+on connection, client 1 and client 2 send thier usernames simlultatnously, and read simul, with msgtype hello
+
+afterwords, a go process runs in the background that runs readFrame, looking for any message sent to the connection, and prints eny it sees after checking validity. before Readframe is run, it sets the connection timeout to 15 seconds, in case the connection fails while messages are not being types
+
+a defer func waits for read to finish running to close the connection and allow the rest of the function to finish
+
+following the go function, is another go function which pings the other client every 5 seconds, to ensure a healthy but inactive connection stays ups and doesnt time out
+
+following is a write loop which prompts the user for a message and writes the following message to the connection
+
+the write function checks the message length (below 1 MiB) and packages it with a header that contains the length of the message, the header version, and the messagetype
+
+the read function unpackages the header and checks its validity, then unpackages the message adn returns it in the form of bytes
+
