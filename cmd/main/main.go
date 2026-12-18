@@ -369,6 +369,7 @@ func (a *app) localHostMessage(conn net.Conn) nav {
 			switch {
 			case msgType == transport.MsgText:
 				fmt.Println(peer, ">>", string(msg))
+			case msgType == transport.MsgPing:
 			default:
 				fmt.Println(">> unknown message type")
 			}
