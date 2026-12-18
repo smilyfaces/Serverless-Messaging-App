@@ -311,7 +311,7 @@ func (a *app) listen() nav {
 }
 
 const readTimeout = 15 * time.Second
-const pingInterval = 15 * time.Second
+const pingInterval = 5 * time.Second
 
 func (a *app) localHostMessage(conn net.Conn) nav {
 	defer conn.Close()
@@ -328,6 +328,7 @@ func (a *app) localHostMessage(conn net.Conn) nav {
 	msgType, msg, err := transport.ReadFrame(conn)
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		fmt.Println("connection timed out")
+		return stay
 	}
 	if err != nil {
 		fmt.Println("error recieving message:", err)
@@ -354,8 +355,10 @@ func (a *app) localHostMessage(conn net.Conn) nav {
 			msgType, msg, err := transport.ReadFrame(conn)
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				fmt.Println("connection timed out")
+				return
 			}
 			if errors.Is(err, io.EOF) {
+				fmt.Println("peer disconnected, press enter to continue")
 				return
 			}
 			if errors.Is(err, net.ErrClosed) {
@@ -401,7 +404,7 @@ func (a *app) localHostMessage(conn net.Conn) nav {
 	for {
 		select {
 		case <-done:
-			fmt.Println("Peer disconnected.")
+			//fmt.Println("Peer disconnected.")
 			return stay
 		default:
 		}
