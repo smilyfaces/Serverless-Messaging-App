@@ -1,8 +1,8 @@
 package main
 
 import (
+	"Serverless-Messaging-App/internal/chat"
 	"Serverless-Messaging-App/internal/identity"
-	"Serverless-Messaging-App/internal/noise"
 	"Serverless-Messaging-App/internal/transport"
 	"bufio"
 	"context"
@@ -12,12 +12,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"time"
+	"unicode"
 
 	"golang.org/x/term"
 )
@@ -288,16 +287,17 @@ func (a *app) dial() nav {
 		return stay
 	}
 
-	session, err := noise.Hankshake(conn, true, a.deviceKey, a.deviceCert)
+	iden := chat.MakeIdentity(a.name, a.deviceKey, a.deviceCert)
+
+	//handshake
+	conv, err := chat.Start(conn, true, iden)
 	if err != nil {
-		fmt.Println("Failed to estabilish handshake:", err)
-		conn.Close()
-		return stay
+		fmt.Println("Failed to connect:", err)
 	}
 
 	fmt.Println("Susccesufully Etabilished Connection")
 
-	return a.localHostMessage(conn, session)
+	return a.localHostMessage(conv)
 }
 
 func (a *app) listen() nav {
@@ -318,113 +318,38 @@ func (a *app) listen() nav {
 		return stay
 	}
 
-	session, err := noise.Hankshake(conn, false, a.deviceKey, a.deviceCert)
+	iden := chat.MakeIdentity(a.name, a.deviceKey, a.deviceCert)
+
+	//handshake
+	conv, err := chat.Start(conn, false, iden)
 	if err != nil {
-		fmt.Println("Failed to estabilish handshake:", err)
-		conn.Close()
-		return stay
+		fmt.Println("Failed to connect:", err)
 	}
 
 	fmt.Println("Susccesufully Etabilished Connection")
 
-	return a.localHostMessage(conn, session)
+	return a.localHostMessage(conv)
 }
 
-const readTimeout = 15 * time.Second
-const pingInterval = 5 * time.Second
-
-func (a *app) localHostMessage(conn net.Conn, ss *noise.Session) nav {
-	defer conn.Close()
-
-	//username / hello exchange
-	user := a.name
-	err := ss.Send(conn, transport.MsgHello, []byte(user))
-	if err != nil {
-		fmt.Println("error sending hello message:", err)
-		return stay
-	}
-
-	conn.SetReadDeadline(time.Now().Add(readTimeout))
-	msgType, msg, err := ss.Recive(conn)
-	if errors.Is(err, os.ErrDeadlineExceeded) {
-		fmt.Println("connection timed out")
-		return stay
-	}
-	if err != nil {
-		fmt.Println("error recieving message:", err)
-		return stay
-	}
-	if msgType != transport.MsgHello {
-		fmt.Println("invalid message type")
-		return stay
-	}
-
-	//peer username
-	peer := string(msg) + "#" + identity.Tag(ss.PeerCert.IdentityPublicKey)
-	fmt.Println("Connected to", peer)
-
-	//creates signial channel
-	done := make(chan struct{})
-
-	//message loop
-	//read background loop
+func (a *app) localHostMessage(conv *chat.Conversation) nav {
+	defer conv.Close()
 	go func() {
-		defer close(done)
-		for {
-			conn.SetReadDeadline(time.Now().Add(readTimeout))
-			msgType, msg, err := ss.Recive(conn)
-			if errors.Is(err, os.ErrDeadlineExceeded) {
-				fmt.Println("connection timed out")
-				return
-			}
-			if errors.Is(err, io.EOF) {
-				fmt.Println("peer disconnected, press enter to continue")
-				return
-			}
-			if errors.Is(err, net.ErrClosed) {
-				return
-			}
-			if err != nil {
-				fmt.Println("connection error:", err)
-				return
-			}
-
-			switch {
-			case msgType == transport.MsgText:
-				fmt.Println(peer, ">>", string(msg))
-			case msgType == transport.MsgPing:
-			default:
-				fmt.Println(">> unknown message type")
-			}
+		peer := conv.Peer().Name + "#" + conv.Peer().Tag
+		peer = a.sanitize(peer)
+		for m := range conv.Messages() {
+			msg := a.sanitize(m.Text)
+			fmt.Printf("%s %s >> %s \n", m.At, peer, msg)
+		}
+		<-conv.Done()
+		err := conv.Err()
+		if err != nil {
+			fmt.Printf("%s, press enter to continue: ", err)
 		}
 	}()
-
-	// keepalive: send a ping regularly so the peer's read deadline doesn't expire
-	go func() {
-		ticker := time.NewTicker(pingInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				if err := ss.Send(conn, transport.MsgPing, nil); err != nil {
-					return // connection is gone; the reader will report it
-				}
-			case <-done:
-				return
-			}
-		}
-	}()
-
-	defer func() {
-		conn.Close()
-		<-done
-	}()
-
 	//write loop
 	for {
 		select {
-		case <-done:
-			//fmt.Println("Peer disconnected.")
+		case <-conv.Done():
 			return stay
 		default:
 		}
@@ -438,11 +363,10 @@ func (a *app) localHostMessage(conn net.Conn, ss *noise.Session) nav {
 			return stay
 		}
 
-		if msg == "" {
+		err = conv.Send(msg)
+		if errors.Is(err, chat.ErrEmptyMessage) {
 			continue
 		}
-
-		err = ss.Send(conn, transport.MsgText, []byte(msg))
 		if err != nil {
 			fmt.Println("message failed to send:", err)
 			return stay
@@ -700,6 +624,23 @@ func (a *app) deleteAndStartFresh() nav {
 // ---------------------------------------------------------------------------
 // Input helpers
 // ---------------------------------------------------------------------------
+
+// sanitize makes text from a peer safe to print in a terminal. It drops
+// control characters (escape sequences, carriage returns) and Unicode
+// format characters (like right-to-left override), and turns newlines
+// and tabs into spaces so multi-line messages stay readable.
+func (a *app) sanitize(text string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return ' '
+		case unicode.IsControl(r), unicode.Is(unicode.Cf, r):
+			return -1 // drop it
+		default:
+			return r
+		}
+	}, text)
+}
 
 // prompt prints msg and returns the trimmed line the user typed.
 func (a *app) prompt(msg string) (string, error) {
