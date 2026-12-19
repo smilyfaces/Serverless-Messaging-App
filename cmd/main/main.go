@@ -285,17 +285,17 @@ func (a *app) dial() nav {
 		return inputFailed(err)
 	}
 
-	host, port, err := transport.ValidateAddress(reponse)
+	_, _, err = transport.ValidateAddress(reponse)
 	if err != nil {
 		fmt.Println("invalid address, input something like 192.168.1.23:9000")
 		return stay
 	}
 
-	fmt.Println("dialing ", host+port)
+	fmt.Println("dialing ", reponse)
 
 	//create identity struct and connect to other client
 	iden := chat.MakeIdentity(a.name, a.deviceKey, a.deviceCert)
-	conv, err := chat.Connect(host+port, iden)
+	conv, err := chat.Connect(reponse, iden)
 	if err != nil {
 		fmt.Println("Failed to dial:", err)
 		return stay
