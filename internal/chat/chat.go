@@ -4,11 +4,11 @@ import (
 	"Serverless-Messaging-App/internal/identity"
 	"Serverless-Messaging-App/internal/noise"
 	"Serverless-Messaging-App/internal/transport"
+	"context"
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"sync"
 	"time"
@@ -24,6 +24,7 @@ type PeerInfo struct {
 	Name        string
 	Tag         string
 	IdentityKey ed25519.PublicKey
+	DeviceName  string
 }
 
 type Message struct {
@@ -32,7 +33,7 @@ type Message struct {
 }
 
 type Conversation struct {
-	conn      net.Conn
+	conn      transport.MsgConn
 	ss        *noise.Session
 	peerInfo  PeerInfo
 	msgs      chan Message
@@ -44,9 +45,7 @@ type Conversation struct {
 
 var ErrEmptyMessage = errors.New("chat: empty message")
 
-const readTimeout = 15 * time.Second
 const pingInterval = 5 * time.Second
-const writeTimeout = 10 * time.Second
 
 func MakeIdentity(name string, deviceKey *ecdh.PrivateKey, cert identity.Certificate) Identity {
 	iden := Identity{
@@ -58,47 +57,63 @@ func MakeIdentity(name string, deviceKey *ecdh.PrivateKey, cert identity.Certifi
 	return iden
 }
 
-func Start(conn net.Conn, initiator bool, id Identity) (*Conversation, error) {
+func Connect(addr string, id Identity) (*Conversation, error) {
+	mc, err := transport.Dial(addr)
+	if err != nil {
+		return nil, err
+	}
+
+	return Start(mc, true, id)
+}
+
+func Listen(ctx context.Context, addr string, id Identity) (*Conversation, error) {
+	mc, err := transport.AcceptOne(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+
+	return Start(mc, false, id)
+}
+
+func Start(mc transport.MsgConn, initiator bool, id Identity) (*Conversation, error) {
 
 	//handshake
-	ss, err := noise.Hankshake(conn, initiator, id.DeviceKey, id.Cert)
+	ss, err := noise.Hankshake(mc, initiator, id.DeviceKey, id.Cert)
 	if err != nil {
-		conn.Close()
+		mc.Close()
 		return nil, fmt.Errorf("failed to estabilish handshake: %w", err)
 	}
 
 	//username / hello exchange
 	user := id.Name
-	conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-	err = ss.Send(conn, transport.MsgHello, []byte(user))
+	err = ss.Send(mc, transport.MsgHello, []byte(user))
 	if err != nil {
-		conn.Close()
+		mc.Close()
 		return nil, fmt.Errorf("error sending hello message: %w", err)
 	}
 
-	conn.SetReadDeadline(time.Now().Add(readTimeout))
-	msgType, msg, err := ss.Recive(conn)
+	msgType, msg, err := ss.Recive(mc)
 	if errors.Is(err, os.ErrDeadlineExceeded) {
-		conn.Close()
+		mc.Close()
 		return nil, fmt.Errorf("connection timed out: %w", err)
 	}
 	if err != nil {
-		conn.Close()
+		mc.Close()
 		return nil, fmt.Errorf("error recieving message: %w", err)
 	}
 	if msgType != transport.MsgHello {
-		conn.Close()
+		mc.Close()
 		return nil, errors.New("invalid message type")
 	}
 
 	//peer username
 	peerName := string(msg)
 	if len(peerName) == 0 {
-		conn.Close()
+		mc.Close()
 		return nil, errors.New("peer name is empty")
 	}
 	if len(peerName) > identity.MaxDeviceNameLen {
-		conn.Close()
+		mc.Close()
 		return nil, errors.New("peer name too large")
 	}
 
@@ -108,10 +123,11 @@ func Start(conn net.Conn, initiator bool, id Identity) (*Conversation, error) {
 		Name:        peerName,
 		Tag:         peerTag,
 		IdentityKey: ss.PeerCert.IdentityPublicKey,
+		DeviceName:  ss.PeerCert.DeviceName,
 	}
 
 	conversation := &Conversation{
-		conn:     conn,
+		conn:     mc,
 		ss:       ss,
 		peerInfo: peerInfo,
 		msgs:     make(chan Message, 32),
@@ -133,7 +149,7 @@ func (c *Conversation) pingLoop() {
 	for {
 		select {
 		case <-ticker.C:
-			if err := c.write(transport.MsgPing, nil); err != nil {
+			if err := c.ss.Send(c.conn, transport.MsgText, nil); err != nil {
 				return // connection is gone; the reader will report it
 			}
 		case <-c.closing:
@@ -149,7 +165,6 @@ func (c *Conversation) readLoop() {
 	defer close(c.done)
 	defer close(c.msgs)
 	for {
-		c.conn.SetReadDeadline(time.Now().Add(readTimeout))
 		msgType, msg, err := c.ss.Recive(c.conn)
 		if err != nil {
 			if c.closingStarted() {
@@ -181,12 +196,6 @@ func (c *Conversation) readLoop() {
 	}
 }
 
-// fixes timeout for each write instance
-func (c *Conversation) write(msgType transport.MsgType, payload []byte) error {
-	c.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-	return c.ss.Send(c.conn, msgType, payload)
-}
-
 // uses select to see wether the chat close has started or not
 func (c *Conversation) closingStarted() bool {
 	select {
@@ -202,7 +211,7 @@ func (c *Conversation) Send(text string) error {
 		return fmt.Errorf("message failed to send: %w", ErrEmptyMessage)
 	}
 
-	err := c.write(transport.MsgText, []byte(text))
+	err := c.ss.Send(c.conn, transport.MsgText, []byte(text))
 	if err != nil {
 		return fmt.Errorf("message failed to send: %w", err)
 	}
@@ -256,3 +265,37 @@ func (c *Conversation) Close() error {
 
 	return err
 }
+
+/*
+
+func (a *app) listen() nav {
+	fmt.Println("listening on", a.localHostAddress)
+
+	//waits for ctrl+c and passes it to acceptone
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	conn, err := transport.AcceptOne(ctx, a.localHostAddress)
+	stop()
+	if errors.Is(err, context.Canceled) {
+		fmt.Println("listen cancceled")
+		return stay
+	}
+	if err != nil {
+		fmt.Println("Failed to connect:", err)
+		return stay
+	}
+
+	iden := chat.MakeIdentity(a.name, a.deviceKey, a.deviceCert)
+
+	//handshake
+	conv, err := chat.Start(conn, false, iden)
+	if err != nil {
+		fmt.Println("Failed to connect:", err)
+	}
+
+	fmt.Println("Susccesufully Etabilished Connection")
+
+	return a.localHostMessage(conv)
+}
+*/

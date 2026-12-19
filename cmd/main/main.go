@@ -51,17 +51,17 @@ type menuOption struct {
 // app holds what every menu needs, so menus can be methods instead of
 // functions with ever-growing parameter lists.
 type app struct {
-	in               *bufio.Reader
-	dataDir          string
-	keyPath          string
-	devicePath       string
-	certPath         string
-	passphrase       string
-	localHostAddress string
-	name             string
-	publicKey        []byte
-	deviceCert       identity.Certificate
-	deviceKey        *ecdh.PrivateKey
+	in            *bufio.Reader
+	dataDir       string
+	keyPath       string
+	devicePath    string
+	certPath      string
+	passphrase    string
+	listenAddress string
+	name          string
+	publicKey     []byte
+	deviceCert    identity.Certificate
+	deviceKey     *ecdh.PrivateKey
 }
 
 // ---------------------------------------------------------------------------
@@ -78,12 +78,12 @@ func main() {
 	fmt.Println("Current Path:", dir)
 
 	a := &app{
-		in:               bufio.NewReader(os.Stdin),
-		dataDir:          dir,
-		keyPath:          filepath.Join(dir, "keys", "identity.key"),
-		devicePath:       filepath.Join(dir, "devices", "device_list.json"),
-		certPath:         filepath.Join(dir, "devices", "device_cert.json"),
-		localHostAddress: "127.0.0.1:9000",
+		in:            bufio.NewReader(os.Stdin),
+		dataDir:       dir,
+		keyPath:       filepath.Join(dir, "keys", "identity.key"),
+		devicePath:    filepath.Join(dir, "devices", "device_list.json"),
+		certPath:      filepath.Join(dir, "devices", "device_cert.json"),
+		listenAddress: transport.DEF_PORT,
 	}
 
 	// Each pass re-reads the identity file and shows the menu that fits its
@@ -189,12 +189,12 @@ func (a *app) appMenu() nav {
 	return a.runMenu("Main menu", []menuOption{
 		{"1", "Friends", a.todo("friends")},
 		{"2", "Account", func() nav { return submenu(a.accountMenu()) }},
-		{"3", "Local Host Connection", func() nav { return submenu(a.tpcConnectionMenu()) }},
+		{"3", "Local Host Connection", func() nav { return submenu(a.connectionMenu()) }},
 		{"q", "Quit", func() nav { return quit }},
 	})
 }
 
-func (a *app) tpcConnectionMenu() nav {
+func (a *app) connectionMenu() nav {
 	return a.runMenu("Connection", []menuOption{
 		{"1", "Listen", a.listen},
 		{"2", "Dial", a.dial},
@@ -280,19 +280,25 @@ func (a *app) enter(stored identity.Stored, privateKey ed25519.PrivateKey, devic
 }
 
 func (a *app) dial() nav {
-	fmt.Println("dialing ", a.localHostAddress)
-	conn, err := transport.Dial(a.localHostAddress)
+	reponse, err := a.prompt("please input an address (host:port): ")
 	if err != nil {
-		fmt.Println("Failed to dial:", err)
+		return inputFailed(err)
+	}
+
+	host, port, err := transport.ValidateAddress(reponse)
+	if err != nil {
+		fmt.Println("invalid address, input something like 192.168.1.23:9000")
 		return stay
 	}
 
-	iden := chat.MakeIdentity(a.name, a.deviceKey, a.deviceCert)
+	fmt.Println("dialing ", host+port)
 
-	//handshake
-	conv, err := chat.Start(conn, true, iden)
+	//create identity struct and connect to other client
+	iden := chat.MakeIdentity(a.name, a.deviceKey, a.deviceCert)
+	conv, err := chat.Connect(a.listenAddress, iden)
 	if err != nil {
-		fmt.Println("Failed to connect:", err)
+		fmt.Println("Failed to dial:", err)
+		return stay
 	}
 
 	fmt.Println("Susccesufully Etabilished Connection")
@@ -301,32 +307,37 @@ func (a *app) dial() nav {
 }
 
 func (a *app) listen() nav {
-	fmt.Println("listening on", a.localHostAddress)
+	//find and print local addresses
+	localips, err := transport.LocalIPs()
+	if err != nil {
+		fmt.Println(err)
+		return stay
+	}
+
+	if len(localips) == 0 {
+		fmt.Println("No local IPs found, check your connection")
+		//return stay
+	}
+
+	fmt.Println("listening on local addresses:")
+	for _, l := range localips {
+		fmt.Println(l + a.listenAddress)
+	}
 
 	//waits for ctrl+c and passes it to acceptone
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	conn, err := transport.AcceptOne(ctx, a.localHostAddress)
-	stop()
-	if errors.Is(err, context.Canceled) {
-		fmt.Println("listen cancceled")
-		return stay
-	}
-	if err != nil {
-		fmt.Println("Failed to connect:", err)
-		return stay
-	}
-
+	//create identity struct and listen for other client
 	iden := chat.MakeIdentity(a.name, a.deviceKey, a.deviceCert)
-
-	//handshake
-	conv, err := chat.Start(conn, false, iden)
+	conv, err := chat.Listen(ctx, a.listenAddress, iden)
+	stop()
 	if err != nil {
 		fmt.Println("Failed to connect:", err)
+		return stay
 	}
 
-	fmt.Println("Susccesufully Etabilished Connection")
+	fmt.Println("Connected to ", conv.Peer().Name+"#"+conv.Peer().Tag, "("+conv.Peer().DeviceName+")")
 
 	return a.localHostMessage(conv)
 }
@@ -335,10 +346,10 @@ func (a *app) localHostMessage(conv *chat.Conversation) nav {
 	defer conv.Close()
 	go func() {
 		peer := conv.Peer().Name + "#" + conv.Peer().Tag
-		peer = a.sanitize(peer)
+		peer = sanitize(peer)
 		for m := range conv.Messages() {
-			msg := a.sanitize(m.Text)
-			fmt.Printf("%s %s >> %s \n", m.At, peer, msg)
+			msg := sanitize(m.Text)
+			fmt.Printf("%s %s >> %s \n", m.At.Format("15:04"), peer, msg)
 		}
 		<-conv.Done()
 		err := conv.Err()
@@ -629,7 +640,7 @@ func (a *app) deleteAndStartFresh() nav {
 // control characters (escape sequences, carriage returns) and Unicode
 // format characters (like right-to-left override), and turns newlines
 // and tabs into spaces so multi-line messages stay readable.
-func (a *app) sanitize(text string) string {
+func sanitize(text string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
 		case r == '\n' || r == '\t':

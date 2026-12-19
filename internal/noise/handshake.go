@@ -8,13 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 )
 
 // bytes that both clients start with and or share
 const proluge = "MessagingApp/v1"
 
-func Hankshake(conn net.Conn, initiator bool, deviceKey *ecdh.PrivateKey, cert identity.Certificate) (*Session, error) {
+func Hankshake(mc transport.MsgConn, initiator bool, deviceKey *ecdh.PrivateKey, cert identity.Certificate) (*Session, error) {
 	//symmetric state
 	ss := InitializeSymmetricState("Noise_XX_25519_ChaChaPoly_SHA256")
 	ss.MixHash([]byte(proluge))
@@ -23,28 +22,28 @@ func Hankshake(conn net.Conn, initiator bool, deviceKey *ecdh.PrivateKey, cert i
 	var theirPub *ecdh.PublicKey
 
 	if initiator {
-		ephPriv, err := writeMsg1(conn, ss)
+		ephPriv, err := writeMsg1(mc, ss)
 		if err != nil {
 			return nil, fmt.Errorf("writing handshake message 1: %w", err)
 		}
-		theirPub, theirCert, err = readMsg2(conn, ss, ephPriv)
+		theirPub, theirCert, err = readMsg2(mc, ss, ephPriv)
 		if err != nil {
 			return nil, fmt.Errorf("reading handshake message 2: %w", err)
 		}
-		err = writeMsg3(conn, deviceKey, theirPub, ss, cert)
+		err = writeMsg3(mc, deviceKey, theirPub, ss, cert)
 		if err != nil {
 			return nil, fmt.Errorf("writing handshake message 3: %w", err)
 		}
 	} else {
-		theirPub, err := readMsg1(conn, ss)
+		theirPub, err := readMsg1(mc, ss)
 		if err != nil {
 			return nil, fmt.Errorf("reading handshake message 1: %w", err)
 		}
-		ephPriv, err := writeMsg2(conn, ss, theirPub, deviceKey, cert)
+		ephPriv, err := writeMsg2(mc, ss, theirPub, deviceKey, cert)
 		if err != nil {
 			return nil, fmt.Errorf("writing handshake message 2: %w", err)
 		}
-		theirCert, err = readMsg3(conn, ss, ephPriv)
+		theirCert, err = readMsg3(mc, ss, ephPriv)
 		if err != nil {
 			return nil, fmt.Errorf("reading handshake message 3: %w", err)
 		}
@@ -74,7 +73,7 @@ func Hankshake(conn net.Conn, initiator bool, deviceKey *ecdh.PrivateKey, cert i
 	return &session, nil
 }
 
-func writeMsg1(conn net.Conn, ss *SymmetricState) (*ecdh.PrivateKey, error) {
+func writeMsg1(mc transport.MsgConn, ss *SymmetricState) (*ecdh.PrivateKey, error) {
 	//randomly generated key for first DH swap (a and b)
 	ephPriv, err := identity.NewDeviceKey()
 	if err != nil {
@@ -94,7 +93,7 @@ func writeMsg1(conn net.Conn, ss *SymmetricState) (*ecdh.PrivateKey, error) {
 	}
 
 	//send key
-	err = transport.WriteFrame(conn, transport.MsgHandshake, ephPub)
+	err = mc.WriteMsg(transport.MsgHandshake, ephPub)
 	if err != nil {
 		return nil, fmt.Errorf("sending public ephemeral key: %w", err)
 	}
@@ -102,9 +101,9 @@ func writeMsg1(conn net.Conn, ss *SymmetricState) (*ecdh.PrivateKey, error) {
 	return ephPriv, nil
 }
 
-func readMsg1(conn net.Conn, ss *SymmetricState) (*ecdh.PublicKey, error) {
+func readMsg1(mc transport.MsgConn, ss *SymmetricState) (*ecdh.PublicKey, error) {
 	//recive other clients public key and generate intial shared private key
-	msgType, msg, err := transport.ReadFrame(conn)
+	msgType, msg, err := mc.ReadMsg()
 	if err != nil {
 		return nil, fmt.Errorf("reciving public ephemeral key: %w", err)
 	}
@@ -128,7 +127,7 @@ func readMsg1(conn net.Conn, ss *SymmetricState) (*ecdh.PublicKey, error) {
 	return theirPub, nil
 }
 
-func writeMsg2(conn net.Conn, ss *SymmetricState, theirPub *ecdh.PublicKey, deviceKey *ecdh.PrivateKey, cert identity.Certificate) (*ecdh.PrivateKey, error) {
+func writeMsg2(mc transport.MsgConn, ss *SymmetricState, theirPub *ecdh.PublicKey, deviceKey *ecdh.PrivateKey, cert identity.Certificate) (*ecdh.PrivateKey, error) {
 	//randomly generated key for first DH swap (a and b)
 	ephPriv, err := identity.NewDeviceKey()
 	if err != nil {
@@ -189,7 +188,7 @@ func writeMsg2(conn net.Conn, ss *SymmetricState, theirPub *ecdh.PublicKey, devi
 	cipherText = append(cipherText, cipherCertificate...)
 
 	//send device public key and certificate
-	err = transport.WriteFrame(conn, transport.MsgHandshake, cipherText)
+	err = mc.WriteMsg(transport.MsgHandshake, cipherText)
 	if err != nil {
 		return nil, fmt.Errorf("sending public ephemeral key: %w", err)
 	}
@@ -197,10 +196,10 @@ func writeMsg2(conn net.Conn, ss *SymmetricState, theirPub *ecdh.PublicKey, devi
 	return ephPriv, nil
 }
 
-func readMsg2(conn net.Conn, ss *SymmetricState, ephPriv *ecdh.PrivateKey) (*ecdh.PublicKey, identity.Certificate, error) {
+func readMsg2(mc transport.MsgConn, ss *SymmetricState, ephPriv *ecdh.PrivateKey) (*ecdh.PublicKey, identity.Certificate, error) {
 
 	//ensure message is valid
-	msgType, msg, err := transport.ReadFrame(conn)
+	msgType, msg, err := mc.ReadMsg()
 	if err != nil {
 		return nil, identity.Certificate{}, fmt.Errorf("reciving public ephemeral key: %w", err)
 	}
@@ -276,7 +275,7 @@ func readMsg2(conn net.Conn, ss *SymmetricState, ephPriv *ecdh.PrivateKey) (*ecd
 	return theirPub, cert, nil
 }
 
-func writeMsg3(conn net.Conn, devicePrivKey *ecdh.PrivateKey, theirPub *ecdh.PublicKey, ss *SymmetricState, cert identity.Certificate) error {
+func writeMsg3(mc transport.MsgConn, devicePrivKey *ecdh.PrivateKey, theirPub *ecdh.PublicKey, ss *SymmetricState, cert identity.Certificate) error {
 	devicePubKey := devicePrivKey.PublicKey().Bytes()
 
 	//encrypt public device key
@@ -315,7 +314,7 @@ func writeMsg3(conn net.Conn, devicePrivKey *ecdh.PrivateKey, theirPub *ecdh.Pub
 	msg = append(msg, encCert...)
 
 	//send message
-	err = transport.WriteFrame(conn, transport.MsgHandshake, msg)
+	err = mc.WriteMsg(transport.MsgHandshake, msg)
 	if err != nil {
 		return fmt.Errorf("sending handshake message 3: %w", err)
 	}
@@ -323,8 +322,8 @@ func writeMsg3(conn net.Conn, devicePrivKey *ecdh.PrivateKey, theirPub *ecdh.Pub
 	return nil
 }
 
-func readMsg3(conn net.Conn, ss *SymmetricState, ephPriv *ecdh.PrivateKey) (identity.Certificate, error) {
-	msgType, msg, err := transport.ReadFrame(conn)
+func readMsg3(mc transport.MsgConn, ss *SymmetricState, ephPriv *ecdh.PrivateKey) (identity.Certificate, error) {
+	msgType, msg, err := mc.ReadMsg()
 	if err != nil {
 		return identity.Certificate{}, fmt.Errorf("reciving handshake message 3: %w", err)
 	}
