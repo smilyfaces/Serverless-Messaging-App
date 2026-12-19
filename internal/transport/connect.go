@@ -26,13 +26,17 @@ func AcceptOne(ctx context.Context, address string) (MsgConn, error) {
 	defer stop()
 
 	conn, err := listener.Accept()
+
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("accepting on %s: %w", address, err)
+	}
+
 	if ctx.Err() != nil {
 		conn.Close()
 		return nil, ctx.Err()
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("accepting on %s: %w", address, err)
 	}
 
 	mc, err := newTCPConn(conn, readTimeout, writeTimeout)
