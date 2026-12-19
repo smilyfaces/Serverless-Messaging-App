@@ -301,7 +301,7 @@ func (a *app) dial() nav {
 		return stay
 	}
 
-	fmt.Println("Susccesufully Etabilished Connection")
+	fmt.Println("successfully connected to", conv.Peer().Name+"#"+conv.Peer().Tag, "("+conv.Peer().DeviceName+")")
 
 	return a.localHostMessage(conv)
 }
