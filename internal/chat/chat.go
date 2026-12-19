@@ -149,7 +149,7 @@ func (c *Conversation) pingLoop() {
 	for {
 		select {
 		case <-ticker.C:
-			if err := c.ss.Send(c.conn, transport.MsgText, nil); err != nil {
+			if err := c.ss.Send(c.conn, transport.MsgPing, nil); err != nil {
 				return // connection is gone; the reader will report it
 			}
 		case <-c.closing:
