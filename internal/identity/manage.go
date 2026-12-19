@@ -135,6 +135,36 @@ func SaveDeviceList(path string, list DeviceList, expected ed25519.PublicKey) er
 	return nil
 }
 
+func LoadCertificate(path string) (Certificate, error) {
+	var cert Certificate
+
+	//check if json file exists
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Certificate{}, fmt.Errorf("%w: %s", ErrNotFound, filepath.Base(path))
+	}
+	if err != nil {
+		return Certificate{}, fmt.Errorf("reading certificate %s: %w", filepath.Base(path), err)
+	}
+
+	//check if json file is valid
+	err = json.Unmarshal(data, &cert)
+	if err != nil {
+		return Certificate{}, fmt.Errorf("file %s is corrupted: %w", filepath.Base(path), err)
+	}
+
+	return cert, nil
+}
+
+func SaveCertifcate(path string, cert Certificate) error {
+	err := writeJSON(path, cert, 0o600)
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
 func LoadSavedDeviceList(path string, expected ed25519.PublicKey) (DeviceList, error) {
 	var l DeviceList
 
