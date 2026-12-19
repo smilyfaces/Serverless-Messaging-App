@@ -295,7 +295,7 @@ func (a *app) dial() nav {
 
 	//create identity struct and connect to other client
 	iden := chat.MakeIdentity(a.name, a.deviceKey, a.deviceCert)
-	conv, err := chat.Connect(a.listenAddress, iden)
+	conv, err := chat.Connect(host+port, iden)
 	if err != nil {
 		fmt.Println("Failed to dial:", err)
 		return stay
