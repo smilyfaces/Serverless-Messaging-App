@@ -16,12 +16,12 @@ type CipherState struct {
 }
 
 func NewCipherState(key []byte) (*CipherState, error) {
-	newKey, err := chacha20poly1305.New(key)
+	aead, err := chacha20poly1305.New(key)
 	if err != nil {
-		return &CipherState{}, fmt.Errorf("converting aead key : %w", err)
+		return nil, fmt.Errorf("converting aead key : %w", err)
 	}
 	cipherState := CipherState{
-		aead:         newKey,
+		aead:         aead,
 		nonceCounter: 0,
 	}
 

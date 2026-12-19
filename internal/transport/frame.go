@@ -15,7 +15,7 @@ const MsgPing MsgType = 3
 const MsgHandshake MsgType = 4
 
 // 1 MiB
-const maxPayload = 1 << 20
+const MaxPayload = 1 << 20
 const Version = 1
 const headerSize = 6
 
