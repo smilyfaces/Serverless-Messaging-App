@@ -21,6 +21,7 @@ const headerSize = 6
 
 var ErrFrameTooLarge = errors.New("messaage too large")
 var ErrBadVersion = errors.New("invalid header version")
+var ErrPeerClosed = errors.New("transport: peer closed connection")
 
 func WriteFrame(w io.Writer, msgType MsgType, payload []byte) error {
 
@@ -48,15 +49,17 @@ func WriteFrame(w io.Writer, msgType MsgType, payload []byte) error {
 }
 
 func ReadFrame(r io.Reader) (MsgType, []byte, error) {
+	//read the header of the frame and check for errors
 	header := make([]byte, headerSize)
 	_, err := io.ReadFull(r, header[:])
 	if errors.Is(err, io.EOF) {
-		return 0, nil, errors.New("peer closed connection")
+		return 0, nil, fmt.Errorf("peer closed connection: %w", ErrPeerClosed)
 	}
 	if err != nil {
 		return 0, nil, fmt.Errorf("reading frame: %w", err)
 	}
 
+	//ensure length of frame is correct size
 	length := binary.BigEndian.Uint32(header[0:4])
 
 	if length > MaxPayload {
@@ -69,12 +72,13 @@ func ReadFrame(r io.Reader) (MsgType, []byte, error) {
 		return 0, nil, fmt.Errorf("reading frame: %w", ErrBadVersion)
 	}
 
+	//read payload and return msgtype and text
 	msgType := header[5]
 
 	payload := make([]byte, length)
 	_, err = io.ReadFull(r, payload)
 	if errors.Is(err, io.EOF) {
-		return 0, nil, errors.New("peer closed connection")
+		return 0, nil, fmt.Errorf("peer closed connection: %w", ErrPeerClosed)
 	}
 	if err != nil {
 		return 0, nil, fmt.Errorf("reading frame: %w", err)
