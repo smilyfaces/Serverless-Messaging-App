@@ -337,7 +337,7 @@ func (a *app) listen() nav {
 		return stay
 	}
 
-	fmt.Println("Connected to ", conv.Peer().Name+"#"+conv.Peer().Tag, "("+conv.Peer().DeviceName+")")
+	fmt.Println("successfully connected to", conv.Peer().Name+"#"+conv.Peer().Tag, "("+conv.Peer().DeviceName+")")
 
 	return a.localHostMessage(conv)
 }
