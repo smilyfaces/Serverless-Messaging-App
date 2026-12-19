@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 )
 
-const DEF_PORT = ":9000"
+const DEF_PORT = "9000"
 
 func LocalIPs() ([]string, error) {
 	ifaces, err := net.Interfaces()
@@ -51,21 +52,25 @@ func LocalIPs() ([]string, error) {
 	return result, nil
 }
 
-func ValidateAddress(addrs string) (string, string, error) {
-	host, port, err := net.SplitHostPort(addrs)
-	strconv.ParseUint(host, 10, 16)
-	strconv.ParseUint(port, 10, 16)
+func ValidateAddress(addrs string) (string, error) {
+	s := addrs
+	if net.ParseIP(s) != nil || !strings.Contains(s, ":") {
+		s = net.JoinHostPort(s, DEF_PORT)
+	}
+
+	host, port, err := net.SplitHostPort(s)
 	if err != nil {
-		return "", "", err
+		return "", fmt.Errorf("invalid address %q: %w", addrs, err)
 	}
 
 	if len(host) == 0 {
-		return "", "", errors.New("host empty")
+		return "", errors.New("host empty")
 	}
 
-	if len(port) == 0 {
-		port = DEF_PORT
+	p, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || p == 0 {
+		return "", fmt.Errorf("invalid address %q: %w", addrs, err)
 	}
 
-	return host, port, nil
+	return s, nil
 }
