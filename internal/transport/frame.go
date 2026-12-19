@@ -12,9 +12,10 @@ type MsgType byte
 const MsgHello MsgType = 1
 const MsgText MsgType = 2
 const MsgPing MsgType = 3
+const MsgHandshake MsgType = 4
 
 // 1 MiB
-const maxPayload = 1 << 20
+const MaxPayload = 1 << 20
 const Version = 1
 const headerSize = 6
 
@@ -23,7 +24,7 @@ var ErrBadVersion = errors.New("invalid header version")
 
 func WriteFrame(w io.Writer, msgType MsgType, payload []byte) error {
 
-	if len(payload) > maxPayload {
+	if len(payload) > MaxPayload {
 		return fmt.Errorf("writing frame: %w", ErrFrameTooLarge)
 	}
 
@@ -58,7 +59,7 @@ func ReadFrame(r io.Reader) (MsgType, []byte, error) {
 
 	length := binary.BigEndian.Uint32(header[0:4])
 
-	if length > maxPayload {
+	if length > MaxPayload {
 		return 0, nil, fmt.Errorf("reading frame: %w", ErrFrameTooLarge)
 	}
 

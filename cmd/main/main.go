@@ -2,6 +2,7 @@ package main
 
 import (
 	"Serverless-Messaging-App/internal/identity"
+	"Serverless-Messaging-App/internal/noise"
 	"Serverless-Messaging-App/internal/transport"
 	"bufio"
 	"context"
@@ -55,10 +56,13 @@ type app struct {
 	dataDir          string
 	keyPath          string
 	devicePath       string
+	certPath         string
 	passphrase       string
 	localHostAddress string
 	name             string
 	publicKey        []byte
+	deviceCert       identity.Certificate
+	deviceKey        *ecdh.PrivateKey
 }
 
 // ---------------------------------------------------------------------------
@@ -79,6 +83,7 @@ func main() {
 		dataDir:          dir,
 		keyPath:          filepath.Join(dir, "keys", "identity.key"),
 		devicePath:       filepath.Join(dir, "devices", "device_list.json"),
+		certPath:         filepath.Join(dir, "devices", "device_cert.json"),
 		localHostAddress: "127.0.0.1:9000",
 	}
 
@@ -271,6 +276,7 @@ func (a *app) enter(stored identity.Stored, privateKey ed25519.PrivateKey, devic
 	fmt.Println("Welcome back", stored.Name+"#"+identity.Tag(stored.PublicKey))
 	a.name = stored.Name
 	a.publicKey = stored.PublicKey
+	a.deviceKey = deviceKey
 	return a.checkDeviceList(stored, privateKey, deviceKey)
 }
 
@@ -282,9 +288,16 @@ func (a *app) dial() nav {
 		return stay
 	}
 
+	session, err := noise.Hankshake(conn, true, a.deviceKey, a.deviceCert)
+	if err != nil {
+		fmt.Println("Failed to estabilish handshake:", err)
+		conn.Close()
+		return stay
+	}
+
 	fmt.Println("Susccesufully Etabilished Connection")
 
-	return a.localHostMessage(conn)
+	return a.localHostMessage(conn, session)
 }
 
 func (a *app) listen() nav {
@@ -305,27 +318,34 @@ func (a *app) listen() nav {
 		return stay
 	}
 
+	session, err := noise.Hankshake(conn, false, a.deviceKey, a.deviceCert)
+	if err != nil {
+		fmt.Println("Failed to estabilish handshake:", err)
+		conn.Close()
+		return stay
+	}
+
 	fmt.Println("Susccesufully Etabilished Connection")
 
-	return a.localHostMessage(conn)
+	return a.localHostMessage(conn, session)
 }
 
 const readTimeout = 15 * time.Second
 const pingInterval = 5 * time.Second
 
-func (a *app) localHostMessage(conn net.Conn) nav {
+func (a *app) localHostMessage(conn net.Conn, ss *noise.Session) nav {
 	defer conn.Close()
 
 	//username / hello exchange
-	user := a.name + "#" + identity.Tag(a.publicKey)
-	err := transport.WriteFrame(conn, transport.MsgHello, []byte(user))
+	user := a.name
+	err := ss.Send(conn, transport.MsgHello, []byte(user))
 	if err != nil {
 		fmt.Println("error sending hello message:", err)
 		return stay
 	}
 
 	conn.SetReadDeadline(time.Now().Add(readTimeout))
-	msgType, msg, err := transport.ReadFrame(conn)
+	msgType, msg, err := ss.Recive(conn)
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		fmt.Println("connection timed out")
 		return stay
@@ -340,7 +360,7 @@ func (a *app) localHostMessage(conn net.Conn) nav {
 	}
 
 	//peer username
-	peer := string(msg)
+	peer := string(msg) + "#" + identity.Tag(ss.PeerCert.IdentityPublicKey)
 	fmt.Println("Connected to", peer)
 
 	//creates signial channel
@@ -352,7 +372,7 @@ func (a *app) localHostMessage(conn net.Conn) nav {
 		defer close(done)
 		for {
 			conn.SetReadDeadline(time.Now().Add(readTimeout))
-			msgType, msg, err := transport.ReadFrame(conn)
+			msgType, msg, err := ss.Recive(conn)
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				fmt.Println("connection timed out")
 				return
@@ -386,7 +406,7 @@ func (a *app) localHostMessage(conn net.Conn) nav {
 		for {
 			select {
 			case <-ticker.C:
-				if err := transport.WriteFrame(conn, transport.MsgPing, nil); err != nil {
+				if err := ss.Send(conn, transport.MsgPing, nil); err != nil {
 					return // connection is gone; the reader will report it
 				}
 			case <-done:
@@ -422,7 +442,7 @@ func (a *app) localHostMessage(conn net.Conn) nav {
 			continue
 		}
 
-		err = transport.WriteFrame(conn, transport.MsgText, []byte(msg))
+		err = ss.Send(conn, transport.MsgText, []byte(msg))
 		if err != nil {
 			fmt.Println("message failed to send:", err)
 			return stay
@@ -532,6 +552,25 @@ func (a *app) checkDeviceList(stored identity.Stored, privateKey ed25519.Private
 	_, err := identity.LoadSavedDeviceList(a.devicePath, stored.PublicKey)
 	switch {
 	case err == nil:
+		cert, err := identity.LoadCertificate(a.certPath)
+		if errors.Is(err, identity.ErrNotFound) {
+			return a.repairDeviceList(privateKey, deviceKey)
+		}
+		if err != nil {
+			fmt.Println("Your device list could not be loaded:", err)
+
+			ok, err := a.confirm("Generate a new device list for this device? (y/n): ")
+			if err != nil {
+				return inputFailed(err)
+			}
+			if !ok {
+				fmt.Println("Can't continue without a valid device list.")
+				return quit
+			}
+
+			return a.repairDeviceList(privateKey, deviceKey)
+		}
+		a.deviceCert = cert
 		return a.appMenu()
 	case errors.Is(err, identity.ErrNotFound):
 		return a.repairDeviceList(privateKey, deviceKey)
@@ -571,6 +610,12 @@ func (a *app) repairDeviceList(privateKey ed25519.PrivateKey, deviceKey *ecdh.Pr
 	cert, err := identity.GenerateCertificate(privateKey, name, deviceKey)
 	if err != nil {
 		fmt.Println("Failed to generate device certificate:", err)
+		return quit
+	}
+
+	err = identity.SaveCertifcate(a.certPath, cert)
+	if err != nil {
+		fmt.Println("Failed to save new device certificate:", err)
 		return quit
 	}
 
@@ -616,6 +661,9 @@ func (a *app) logout() nav {
 		return stay
 	}
 	a.passphrase = ""
+	a.deviceKey = nil
+	a.deviceCert = identity.Certificate{}
+
 	fmt.Println("Logged out.")
 	return restart // startup will now find no identity and show the login menu
 }
