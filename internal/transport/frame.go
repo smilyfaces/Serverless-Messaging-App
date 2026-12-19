@@ -24,7 +24,7 @@ var ErrBadVersion = errors.New("invalid header version")
 
 func WriteFrame(w io.Writer, msgType MsgType, payload []byte) error {
 
-	if len(payload) > maxPayload {
+	if len(payload) > MaxPayload {
 		return fmt.Errorf("writing frame: %w", ErrFrameTooLarge)
 	}
 
@@ -59,7 +59,7 @@ func ReadFrame(r io.Reader) (MsgType, []byte, error) {
 
 	length := binary.BigEndian.Uint32(header[0:4])
 
-	if length > maxPayload {
+	if length > MaxPayload {
 		return 0, nil, fmt.Errorf("reading frame: %w", ErrFrameTooLarge)
 	}
 

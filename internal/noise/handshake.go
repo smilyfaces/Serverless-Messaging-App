@@ -5,7 +5,6 @@ import (
 	"Serverless-Messaging-App/internal/transport"
 	"bytes"
 	"crypto/ecdh"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,19 +19,19 @@ func Hankshake(conn net.Conn, initiator bool, deviceKey *ecdh.PrivateKey, cert i
 	ss := InitializeSymmetricState("Noise_XX_25519_ChaChaPoly_SHA256")
 	ss.MixHash([]byte(proluge))
 
-	var thierCert identity.Certificate
-	var thierPub *ecdh.PublicKey
+	var theirCert identity.Certificate
+	var theirPub *ecdh.PublicKey
 
 	if initiator {
 		ephPriv, err := writeMsg1(conn, ss)
 		if err != nil {
 			return nil, fmt.Errorf("writing handshake message 1: %w", err)
 		}
-		thierPub, thierCert, err = readMsg2(conn, ss, ephPriv)
+		theirPub, theirCert, err = readMsg2(conn, ss, ephPriv)
 		if err != nil {
 			return nil, fmt.Errorf("reading handshake message 2: %w", err)
 		}
-		err = writeMsg3(conn, deviceKey, thierPub, ss, cert)
+		err = writeMsg3(conn, deviceKey, theirPub, ss, cert)
 		if err != nil {
 			return nil, fmt.Errorf("writing handshake message 3: %w", err)
 		}
@@ -45,7 +44,7 @@ func Hankshake(conn net.Conn, initiator bool, deviceKey *ecdh.PrivateKey, cert i
 		if err != nil {
 			return nil, fmt.Errorf("writing handshake message 2: %w", err)
 		}
-		thierCert, err = readMsg3(conn, ss, ephPriv)
+		theirCert, err = readMsg3(conn, ss, ephPriv)
 		if err != nil {
 			return nil, fmt.Errorf("reading handshake message 3: %w", err)
 		}
@@ -56,10 +55,20 @@ func Hankshake(conn net.Conn, initiator bool, deviceKey *ecdh.PrivateKey, cert i
 	if err != nil {
 		return nil, fmt.Errorf("splifftig handshake state: %w", err)
 	}
-	session := Session{
-		reciveState: c1,
-		sendState:   c2,
-		PeerCert:    thierCert,
+
+	var session Session
+	if initiator {
+		session = Session{
+			reciveState: c1,
+			sendState:   c2,
+			PeerCert:    theirCert,
+		}
+	} else {
+		session = Session{
+			reciveState: c2,
+			sendState:   c1,
+			PeerCert:    theirCert,
+		}
 	}
 
 	return &session, nil
@@ -111,15 +120,15 @@ func readMsg1(conn net.Conn, ss *SymmetricState) (*ecdh.PublicKey, error) {
 	}
 
 	//reconstruct other clients public key
-	thierPub, err := ecdh.X25519().NewPublicKey(msg)
+	theirPub, err := ecdh.X25519().NewPublicKey(msg)
 	if err != nil {
 		return nil, fmt.Errorf("converting bytes to public ephemeral key: %w", err)
 	}
 
-	return thierPub, nil
+	return theirPub, nil
 }
 
-func writeMsg2(conn net.Conn, ss *SymmetricState, thierPub *ecdh.PublicKey, deviceKey *ecdh.PrivateKey, cert identity.Certificate) (*ecdh.PrivateKey, error) {
+func writeMsg2(conn net.Conn, ss *SymmetricState, theirPub *ecdh.PublicKey, deviceKey *ecdh.PrivateKey, cert identity.Certificate) (*ecdh.PrivateKey, error) {
 	//randomly generated key for first DH swap (a and b)
 	ephPriv, err := identity.NewDeviceKey()
 	if err != nil {
@@ -133,7 +142,7 @@ func writeMsg2(conn net.Conn, ss *SymmetricState, thierPub *ecdh.PublicKey, devi
 	ss.MixHash(ephPub)
 
 	//generate secret
-	sharedKey1, err := ephPriv.ECDH(thierPub)
+	sharedKey1, err := ephPriv.ECDH(theirPub)
 	if err != nil {
 		return nil, fmt.Errorf("computing intial shared private key: %w", err)
 	}
@@ -152,7 +161,7 @@ func writeMsg2(conn net.Conn, ss *SymmetricState, thierPub *ecdh.PublicKey, devi
 	}
 
 	//generate X from simplified version, second DH swpa with device key
-	X, err := deviceKey.ECDH(thierPub)
+	X, err := deviceKey.ECDH(theirPub)
 	if err != nil {
 		return nil, fmt.Errorf("computing shared' private key: %w", err)
 	}
@@ -202,23 +211,23 @@ func readMsg2(conn net.Conn, ss *SymmetricState, ephPriv *ecdh.PrivateKey) (*ecd
 		return nil, identity.Certificate{}, errors.New("invalid message length")
 	}
 
-	thierPubBytes := msg[:32]
+	theirPubBytes := msg[:32]
 	//peer's device public key
 	encStatic := msg[32:80]
 	//peer's device certificate
 	encCert := msg[80:]
 
 	//hash other clients public key
-	ss.MixHash(thierPubBytes)
+	ss.MixHash(theirPubBytes)
 
 	//reconstruct other clients public key
-	thierPub, err := ecdh.X25519().NewPublicKey(thierPubBytes)
+	theirPub, err := ecdh.X25519().NewPublicKey(theirPubBytes)
 	if err != nil {
 		return nil, identity.Certificate{}, fmt.Errorf("converting bytes to public ephemeral key: %w", err)
 	}
 
 	//Compute the shared key for client 1 (S)
-	sharedKey1, err := ephPriv.ECDH(thierPub)
+	sharedKey1, err := ephPriv.ECDH(theirPub)
 	if err != nil {
 		return nil, identity.Certificate{}, fmt.Errorf("computing intial shared key: %w", err)
 	}
@@ -230,19 +239,19 @@ func readMsg2(conn net.Conn, ss *SymmetricState, ephPriv *ecdh.PrivateKey) (*ecd
 	}
 
 	//decrypt public device key
-	thierPubDeviceKeyBytes, err := ss.DecryptAndHash(encStatic)
+	theirPubDeviceKeyBytes, err := ss.DecryptAndHash(encStatic)
 	if err != nil {
 		return nil, identity.Certificate{}, fmt.Errorf("decrypting public device key: %w", err)
 	}
 
 	//convert public device key from bytes
-	thierPubDeviceKey, err := ecdh.X25519().NewPublicKey(thierPubDeviceKeyBytes)
+	theirPubDeviceKey, err := ecdh.X25519().NewPublicKey(theirPubDeviceKeyBytes)
 	if err != nil {
 		return nil, identity.Certificate{}, fmt.Errorf("converting public device key from bytes: %w", err)
 	}
 
 	//computer X from simplified step for client 1
-	X, err := ephPriv.ECDH(thierPubDeviceKey)
+	X, err := ephPriv.ECDH(theirPubDeviceKey)
 	if err != nil {
 		return nil, identity.Certificate{}, fmt.Errorf("computing X: %w", err)
 	}
@@ -259,28 +268,12 @@ func readMsg2(conn net.Conn, ss *SymmetricState, ephPriv *ecdh.PrivateKey) (*ecd
 		return nil, identity.Certificate{}, fmt.Errorf("decrypting peer's certificate: %w", err)
 	}
 
-	//convert peer's cert from bytes
-	var cert identity.Certificate
-	err = json.Unmarshal(certBytes, &cert)
+	cert, err := verifyPeer(certBytes, theirPubDeviceKeyBytes)
 	if err != nil {
-		return nil, identity.Certificate{}, fmt.Errorf("converting peer's certificate from bytes: %w", err)
+		return nil, identity.Certificate{}, fmt.Errorf("verrifying peer's identity: %w", err)
 	}
 
-	//generate peer's public key from bytes
-	peerPubKey := ed25519.PublicKey(cert.IdentityPublicKey)
-
-	//verify peer certificate validitidy
-	err = identity.VerifyCertificate(cert, peerPubKey)
-	if err != nil {
-		return nil, identity.Certificate{}, fmt.Errorf("parsing peer certificate: %w", err)
-	}
-
-	//verify peer certificate matches public device key sent by peer
-	if !bytes.Equal(cert.DevicePublicKey, thierPubDeviceKeyBytes) {
-		return nil, identity.Certificate{}, errors.New("peer's public device key does not match peer's device certificate")
-	}
-
-	return thierPub, cert, nil
+	return theirPub, cert, nil
 }
 
 func writeMsg3(conn net.Conn, devicePrivKey *ecdh.PrivateKey, theirPub *ecdh.PublicKey, ss *SymmetricState, cert identity.Certificate) error {
@@ -372,25 +365,9 @@ func readMsg3(conn net.Conn, ss *SymmetricState, ephPriv *ecdh.PrivateKey) (iden
 		return identity.Certificate{}, fmt.Errorf("decrypting peer's certificate: %w", err)
 	}
 
-	//convert peer certificate from bytes
-	var cert identity.Certificate
-	err = json.Unmarshal(certBytes, &cert)
+	cert, err := verifyPeer(certBytes, dBytes)
 	if err != nil {
-		return identity.Certificate{}, fmt.Errorf("converting peer's certificate from bytes: %w", err)
-	}
-
-	//generate peer's public key from bytes
-	peerPubKey := ed25519.PublicKey(cert.IdentityPublicKey)
-
-	//verify peer certificate validitidy
-	err = identity.VerifyCertificate(cert, peerPubKey)
-	if err != nil {
-		return identity.Certificate{}, fmt.Errorf("verrifiying peer certificate: %w", err)
-	}
-
-	//verify peer certificate matches public device key sent by peer
-	if !bytes.Equal(cert.DevicePublicKey, dBytes) {
-		return identity.Certificate{}, errors.New("peer's public device key does not match peer's device certificate")
+		return identity.Certificate{}, fmt.Errorf("verrifying peer's identity: %w", err)
 	}
 
 	return cert, nil
@@ -399,9 +376,12 @@ func readMsg3(conn net.Conn, ss *SymmetricState, ephPriv *ecdh.PrivateKey) (iden
 
 func verifyPeer(certBytes []byte, peerStatic []byte) (identity.Certificate, error) {
 	var cert identity.Certificate
-	json.Unmarshal(certBytes, &cert)
+	err := json.Unmarshal(certBytes, &cert)
+	if err != nil {
+		return identity.Certificate{}, fmt.Errorf("converting peer's certificate from bytes: %w", err)
+	}
 
-	err := identity.VerifyCertificate(cert, cert.IdentityPublicKey)
+	err = identity.VerifyCertificate(cert, cert.IdentityPublicKey)
 	if err != nil {
 		return identity.Certificate{}, fmt.Errorf("veriffying certificate: %w", err)
 	}
