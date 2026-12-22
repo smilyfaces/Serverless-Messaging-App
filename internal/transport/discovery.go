@@ -178,7 +178,7 @@ func (d *Discovery) listen(ctx context.Context) {
 	for {
 		n, src, err := conn.ReadFromUDP(buffer)
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
+			if errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
 				return
 			}
 			d.report(fmt.Errorf("reading from udp: %w", err))
@@ -231,7 +231,7 @@ func (d *Discovery) announce(ctx context.Context) {
 		select {
 		case <-ticker.C:
 			//send annoucment every ticker
-			if _, err := conn.Write(d.pkt); err != nil {
+			if _, err := conn.Write(d.pkt); err != nil || ctx.Err() != nil {
 				d.report(fmt.Errorf("writing packet: %w", err))
 			}
 		case <-ctx.Done():

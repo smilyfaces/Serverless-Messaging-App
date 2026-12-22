@@ -418,7 +418,7 @@ func (a *app) listen() nav {
 
 	//tcp connection
 	conv, err := chat.Listen(ctx, a.listenAddress, iden)
-	printDiscoveryErrors(dis)
+	//printDiscoveryErrors(dis)
 	stop()
 	if err != nil {
 		fmt.Println("Failed to connect:", err)
