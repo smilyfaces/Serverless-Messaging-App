@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,9 +50,10 @@ type PeerKey struct {
 const annoucmentMagic = "UDPANC"
 const annoucmentVersion = 1
 const maxFieldLen = 64
+const AnnouceInterval = 5 * time.Second
 
-func New(interval time.Duration, name string, tag string, deviceName string, chatPort uint16) (*Discovery, error) {
-	if interval <= 0 {
+func New(name string, tag string, deviceName string, chatPort string) (*Discovery, error) {
+	if AnnouceInterval <= 0 {
 		return nil, errors.New("invalid interval duration")
 	}
 
@@ -60,11 +62,17 @@ func New(interval time.Duration, name string, tag string, deviceName string, cha
 		return nil, fmt.Errorf("resolving udp address: %w", err)
 	}
 
+	_, cp, err := net.SplitHostPort(chatPort)
+	if err != nil {
+		return nil, fmt.Errorf("converting chat port: %w", err)
+	}
+	port, err := strconv.ParseUint(cp, 10, 16)
+
 	a := Annoucment{
 		name:       name,
 		tag:        tag,
 		deviceName: deviceName,
-		chatPort:   chatPort,
+		chatPort:   uint16(port),
 	}
 
 	pkt, err := encode(a)
@@ -80,7 +88,7 @@ func New(interval time.Duration, name string, tag string, deviceName string, cha
 	d := &Discovery{
 		peers:     make(map[PeerKey]Entry),
 		self:      self,
-		interval:  interval,
+		interval:  AnnouceInterval,
 		groupAddr: groupAddr,
 		pkt:       pkt,
 		errs:      make(chan error, 8),
@@ -89,7 +97,7 @@ func New(interval time.Duration, name string, tag string, deviceName string, cha
 	return d, nil
 }
 
-func (d *Discovery) Start(ctx context.Context) {
+func (d *Discovery) Start(ctx context.Context, announce bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.cancel != nil {
@@ -99,14 +107,17 @@ func (d *Discovery) Start(ctx context.Context) {
 	ctx, d.cancel = context.WithCancel(ctx)
 
 	d.wg.Add(2)
-	go func() {
-		defer d.wg.Done()
-		d.listen(ctx)
-	}()
-	go func() {
-		defer d.wg.Done()
-		d.announce(ctx)
-	}()
+	if announce {
+		go func() {
+			defer d.wg.Done()
+			d.announce(ctx)
+		}()
+	} else {
+		go func() {
+			defer d.wg.Done()
+			d.listen(ctx)
+		}()
+	}
 }
 
 func (d *Discovery) Stop() {

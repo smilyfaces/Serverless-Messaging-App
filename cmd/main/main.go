@@ -15,7 +15,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"golang.org/x/term"
@@ -198,6 +200,7 @@ func (a *app) connectionMenu() nav {
 	return a.runMenu("Connection", []menuOption{
 		{"1", "Listen", a.listen},
 		{"2", "Dial", a.dial},
+		{"3", "Nearby Devices", a.nearby},
 		{"b", "Back", func() nav { return back }},
 	})
 }
@@ -280,20 +283,92 @@ func (a *app) enter(stored identity.Stored, privateKey ed25519.PrivateKey, devic
 }
 
 func (a *app) dial() nav {
-	reponse, err := a.prompt("please input an address (host:port): ")
+	response, err := a.prompt("please input an address (host:port): ")
 	if err != nil {
 		return inputFailed(err)
 	}
 
-	address, err := transport.ValidateAddress(reponse)
+	address, err := transport.ValidateAddress(response)
 	if err != nil {
-		fmt.Printf("invalid address: %s, input something like 192.168.1.23:9000", err)
+		fmt.Printf("invalid address: %s, input something like 192.168.1.23:9000\n", err)
 		return stay
 	}
 
-	fmt.Println("dialing ", address)
+	return a.connectTo(address)
+}
 
-	//create identity struct and connect to other client
+func (a *app) nearby() nav {
+	disc, err := transport.New(a.name, identity.Tag(a.publicKey),
+		a.deviceCert.DeviceName, a.listenAddress)
+	if err != nil {
+		fmt.Println("Could not start discovery:", err)
+		return stay
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	disc.Start(ctx, false)
+	defer disc.Stop()
+
+	fmt.Println("Looking for devices...")
+	time.Sleep(transport.AnnouceInterval) // give peers one interval to announce
+
+	for {
+		printDiscoveryErrors(disc)
+
+		peers := disc.Peers()
+		fmt.Println()
+		fmt.Println("== Nearby Devices ==")
+		if len(peers) == 0 {
+			fmt.Println("(none found yet)")
+		}
+		for i, p := range peers {
+			label := sanitize(p.Name + "#" + p.PeerKey.Tag + " (" + p.PeerKey.Device + ")")
+			fmt.Printf("%d. %s\n", i+1, label)
+		}
+		fmt.Println("r. Refresh")
+		fmt.Println("b. Back")
+
+		choice, err := a.prompt("Choose an option: ")
+		if err != nil {
+			return inputFailed(err)
+		}
+
+		switch strings.ToLower(choice) {
+		case "r":
+			continue
+		case "b":
+			return stay
+		}
+
+		n, err := strconv.Atoi(choice)
+		if err != nil || n < 1 || n > len(peers) {
+			fmt.Println("Please choose a valid option")
+			continue
+		}
+
+		disc.Stop() // done browsing once we pick someone
+		return a.connectTo(peers[n-1].Addr.String())
+	}
+}
+
+// printDiscoveryErrors prints any queued discovery errors without blocking.
+func printDiscoveryErrors(d *transport.Discovery) {
+	for {
+		select {
+		case err := <-d.Errors():
+			fmt.Println("discovery:", err)
+		default:
+			return
+		}
+	}
+}
+
+// connectTo dials address, runs the handshake, and opens the chat.
+// Shared by manual dial and Nearby Devices.
+func (a *app) connectTo(address string) nav {
+	fmt.Println("dialing", address)
+
 	iden := chat.MakeIdentity(a.name, a.deviceKey, a.deviceCert)
 	conv, err := chat.Connect(address, iden)
 	if err != nil {
@@ -301,7 +376,7 @@ func (a *app) dial() nav {
 		return stay
 	}
 
-	fmt.Println("successfully connected to", conv.Peer().Name+"#"+conv.Peer().Tag, "("+conv.Peer().DeviceName+")")
+	a.printPeer(conv.Peer())
 
 	return a.localHostMessage(conv)
 }
@@ -330,16 +405,33 @@ func (a *app) listen() nav {
 
 	//create identity struct and listen for other client
 	iden := chat.MakeIdentity(a.name, a.deviceKey, a.deviceCert)
+
+	//discovery, multicasting to network
+	dis, err := transport.New(a.name, identity.Tag(a.publicKey), a.deviceCert.DeviceName, a.listenAddress)
+	if err != nil {
+		fmt.Println("Could not start discovery:", err)
+		return stay
+	}
+
+	dis.Start(ctx, true)
+	defer dis.Stop()
+
+	//tcp connection
 	conv, err := chat.Listen(ctx, a.listenAddress, iden)
+	printDiscoveryErrors(dis)
 	stop()
 	if err != nil {
 		fmt.Println("Failed to connect:", err)
 		return stay
 	}
 
-	fmt.Println("successfully connected to", conv.Peer().Name+"#"+conv.Peer().Tag, "("+conv.Peer().DeviceName+")")
+	a.printPeer(conv.Peer())
 
 	return a.localHostMessage(conv)
+}
+
+func (a *app) printPeer(p chat.PeerInfo) {
+	fmt.Println("successfully connected to", sanitize(p.Name+"#"+p.Tag), "("+sanitize(p.DeviceName)+")")
 }
 
 func (a *app) localHostMessage(conv *chat.Conversation) nav {
