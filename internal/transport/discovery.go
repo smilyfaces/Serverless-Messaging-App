@@ -199,10 +199,12 @@ func (d *Discovery) listen(ctx context.Context) {
 		}
 
 		annoucment, err := decode(buffer[:n])
-		fmt.Println("decoded packet: ", annoucment)
+		//debug testing
+		//fmt.Println("decoded packet: ", annoucment)
 		if err != nil {
-			fmt.Println("decoding packet:", err)
-			d.report(fmt.Errorf("decoding packet: %w", err))
+			//debug testing
+			//fmt.Println("decoding packet:", err)
+			//d.report(fmt.Errorf("decoding packet: %w", err))
 			continue
 		}
 
@@ -261,7 +263,8 @@ func (d *Discovery) announce(ctx context.Context) {
 			if _, err := conn.Write(d.pkt); err != nil || ctx.Err() != nil {
 				d.report(fmt.Errorf("writing packet: %w", err))
 			}
-			fmt.Println("sent announcement")
+			//debug testing
+			//fmt.Println("sent announcement")
 		case <-ctx.Done():
 			return
 		}
