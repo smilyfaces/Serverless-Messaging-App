@@ -103,17 +103,17 @@ func (d *Discovery) Start(ctx context.Context, announce bool) {
 
 	ctx, d.cancel = context.WithCancel(ctx)
 
-	d.wg.Add(2)
+	d.wg.Add(1)
 	if announce {
-		go func() {
+		d.wg.Go(func() {
 			defer d.wg.Done()
 			d.announce(ctx)
-		}()
+		})
 	} else {
-		go func() {
+		d.wg.Go(func() {
 			defer d.wg.Done()
 			d.listen(ctx)
-		}()
+		})
 	}
 }
 
