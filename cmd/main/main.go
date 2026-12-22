@@ -311,7 +311,7 @@ func (a *app) nearby() nav {
 	defer disc.Stop()
 
 	fmt.Println("Looking for devices...")
-	time.Sleep(transport.AnnouceInterval) // give peers one interval to announce
+	time.Sleep(transport.AnnouceInterval + 1) // give peers one interval to announce
 
 	for {
 		printDiscoveryErrors(disc)
@@ -413,14 +413,36 @@ func (a *app) listen() nav {
 		return stay
 	}
 
+	//start discovery annoucments
 	dis.Start(ctx, true)
+
+	//print discovery errors as they appear
+	go func() {
+		for {
+			select {
+			case err := <-dis.Errors():
+				fmt.Println("discovery:", err)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	//stop discovery if function crashes or returns to avoid memory leaks
 	defer dis.Stop()
 
 	//tcp connection
 	conv, err := chat.Listen(ctx, a.listenAddress, iden)
+	ctxStop := ctx.Err() != nil
+
+	//if error and cancel arrive together
 	printDiscoveryErrors(dis)
 	stop()
 	if err != nil {
+		if ctxStop {
+			fmt.Println("Stopped listening")
+			return stay
+		}
 		fmt.Println("Failed to connect:", err)
 		return stay
 	}
@@ -447,6 +469,8 @@ func (a *app) localHostMessage(conv *chat.Conversation) nav {
 		err := conv.Err()
 		if err != nil {
 			fmt.Printf("%s, press enter to continue: ", err)
+		} else {
+			fmt.Printf("peer disconnected, press enter to continue: ")
 		}
 	}()
 	//write loop
@@ -788,6 +812,10 @@ func (a *app) askDisplayName() (string, error) {
 		name, err := a.prompt("Please Enter A Displayname: ")
 		if err != nil {
 			return "", err
+		}
+		if len(name) > identity.MaxDeviceNameLen {
+			fmt.Println("Display name too large.")
+			continue
 		}
 		name = strings.ToLower(name)
 		if name != "" {

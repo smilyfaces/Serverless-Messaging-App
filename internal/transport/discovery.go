@@ -66,6 +66,12 @@ func New(name string, tag string, deviceName string, chatPort string) (*Discover
 
 	cp := strings.TrimPrefix(chatPort, ":")
 	port, err := strconv.ParseUint(cp, 10, 16)
+	if err != nil {
+		return nil, fmt.Errorf("converting port to integer: %w", err)
+	}
+	if port == 0 {
+		return nil, errors.New("invalid port 0")
+	}
 
 	a := Annoucment{
 		name:       name,
@@ -105,15 +111,12 @@ func (d *Discovery) Start(ctx context.Context, announce bool) {
 
 	ctx, d.cancel = context.WithCancel(ctx)
 
-	d.wg.Add(1)
 	if announce {
 		d.wg.Go(func() {
-			defer d.wg.Done()
 			d.announce(ctx)
 		})
 	} else {
 		d.wg.Go(func() {
-			defer d.wg.Done()
 			d.listen(ctx)
 		})
 	}
@@ -165,12 +168,8 @@ func (d *Discovery) Peers() []Entry {
 
 // gorutuine to look for peers sending out announcement packets (ignore own packets)
 func (d *Discovery) listen(ctx context.Context) {
-	ifi, err := net.InterfaceByName("Wi-Fi")
-	if err != nil {
-		d.report(fmt.Errorf("defining interface: %w", err))
-		return
-	}
-	conn, err := net.ListenMulticastUDP("udp4", ifi, d.groupAddr)
+
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: d.groupAddr.Port})
 	if err != nil {
 		d.report(fmt.Errorf("connecting to udp: %w", err))
 		return
@@ -184,6 +183,26 @@ func (d *Discovery) listen(ctx context.Context) {
 	pc := ipv4.NewPacketConn(conn)
 	if err := pc.SetMulticastLoopback(true); err != nil {
 		d.report(fmt.Errorf("enabling multicast loopback: %w", err))
+		return
+	}
+
+	ifis, err := multicastInterfaces()
+	if err != nil {
+		d.report(fmt.Errorf("finding multicast interfaces: %w", err))
+		return
+	}
+
+	ifiCount := 0
+	for _, ifi := range ifis {
+		if err := pc.JoinGroup(&ifi, &net.UDPAddr{IP: d.groupAddr.IP}); err != nil {
+			d.report(fmt.Errorf("joining networkinterface to group %s: %w", ifi.Name, err))
+			continue
+		}
+		ifiCount += 1
+	}
+
+	if ifiCount == 0 {
+		d.report(errors.New("unable to join any network interfaces"))
 		return
 	}
 
@@ -231,37 +250,58 @@ func (d *Discovery) listen(ctx context.Context) {
 
 // gorutuine to send out multicast announcements
 func (d *Discovery) announce(ctx context.Context) {
-	ifi, err := net.InterfaceByName("Wi-Fi")
+	ifis, err := multicastInterfaces()
 	if err != nil {
-		d.report(fmt.Errorf("finding interface: %w", err))
-		return
-	}
-	localIP, err := interfaceIPv4(ifi)
-	if err != nil {
-		d.report(err)
+		d.report(fmt.Errorf("finding multicast interfaces: %w", err))
 		return
 	}
 
-	// Binding to the Wi-Fi IP makes Windows send the multicast out Wi-Fi.
-	conn, err := net.DialUDP("udp4", &net.UDPAddr{IP: localIP}, d.groupAddr)
-	if err != nil {
-		d.report(fmt.Errorf("dialing udp: %w", err))
+	//loop through each adpator found by multcaseinterface and dial/bind
+	ifiConns := make([]*net.UDPConn, 0)
+	for _, ifi := range ifis {
+		localIP, err := interfaceIPv4(&ifi)
+		if err != nil {
+			d.report(err)
+			continue
+		}
+
+		// Binding to each adaptors IP.
+		conn, err := net.DialUDP("udp4", &net.UDPAddr{IP: localIP}, d.groupAddr)
+		if err != nil {
+			d.report(fmt.Errorf("dialing udp interface %s: %w", ifi.Name, err))
+			continue
+		}
+		ifiConns = append(ifiConns, conn)
+		defer conn.Close()
+	}
+
+	if len(ifiConns) == 0 {
+		d.report(errors.New("no adapter available to announce on"))
 		return
 	}
 
 	ticker := time.NewTicker(d.interval)
-	defer conn.Close()
 	defer ticker.Stop()
 	//send annoucment once before ticker
-	if _, err := conn.Write(d.pkt); err != nil {
-		d.report(fmt.Errorf("writing packet: %w", err))
+	for _, conn := range ifiConns {
+		if _, err := conn.Write(d.pkt); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			d.report(fmt.Errorf("writing packet: %w", err))
+		}
 	}
 	for {
 		select {
 		case <-ticker.C:
-			//send annoucment every ticker
-			if _, err := conn.Write(d.pkt); err != nil || ctx.Err() != nil {
-				d.report(fmt.Errorf("writing packet: %w", err))
+			//send annoucment every ticker to each connection
+			for _, conn := range ifiConns {
+				if _, err := conn.Write(d.pkt); err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					d.report(fmt.Errorf("writing packet: %w", err))
+				}
 			}
 			//debug testing
 			//fmt.Println("sent announcement")
@@ -270,6 +310,29 @@ func (d *Discovery) announce(ctx context.Context) {
 		}
 
 	}
+}
+
+func multicastInterfaces() ([]net.Interface, error) {
+	ifis, err := net.Interfaces()
+	if err != nil {
+		return nil, fmt.Errorf("finding network interfaces: %w", err)
+	}
+
+	validIfi := make([]net.Interface, 0)
+	for _, in := range ifis {
+		if (in.Flags&net.FlagUp != 0) && (in.Flags&net.FlagMulticast != 0) && (in.Flags&net.FlagLoopback == 0) {
+			_, err = interfaceIPv4(&in)
+			if err != nil {
+				validIfi = append(validIfi, in)
+			}
+		}
+	}
+
+	if len(validIfi) == 0 {
+		return nil, errors.New("no valid network interfaces available")
+	}
+
+	return validIfi, nil
 }
 
 func interfaceIPv4(ifi *net.Interface) (net.IP, error) {
@@ -369,6 +432,9 @@ func decode(data []byte) (Annoucment, error) {
 	}
 
 	chatPort := binary.BigEndian.Uint16(data[next:])
+	if chatPort == 0 {
+		return Annoucment{}, errors.New("invalid chat port 0")
+	}
 
 	annoucment := Annoucment{
 		name:       name,
@@ -381,7 +447,7 @@ func decode(data []byte) (Annoucment, error) {
 }
 
 func checkString(data []byte, lengthLoc int) (string, int, error) {
-	if lengthLoc > len(data) {
+	if lengthLoc >= len(data) {
 		return "", 0, errors.New("invalid length location")
 	}
 	length := int(data[lengthLoc])
