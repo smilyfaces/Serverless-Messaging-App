@@ -322,7 +322,7 @@ func multicastInterfaces() ([]net.Interface, error) {
 	for _, in := range ifis {
 		if (in.Flags&net.FlagUp != 0) && (in.Flags&net.FlagMulticast != 0) && (in.Flags&net.FlagLoopback == 0) {
 			_, err = interfaceIPv4(&in)
-			if err != nil {
+			if err == nil {
 				validIfi = append(validIfi, in)
 			}
 		}
