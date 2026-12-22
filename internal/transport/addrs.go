@@ -9,7 +9,7 @@ import (
 )
 
 const DEF_PORT = "9000"
-const groupAddrStr = "239.x.x.x:port"
+const groupAddrStr = "239.255.42.99:9999"
 
 func LocalIPs() ([]string, error) {
 	ifaces, err := net.Interfaces()

@@ -62,10 +62,7 @@ func New(name string, tag string, deviceName string, chatPort string) (*Discover
 		return nil, fmt.Errorf("resolving udp address: %w", err)
 	}
 
-	_, cp, err := net.SplitHostPort(chatPort)
-	if err != nil {
-		return nil, fmt.Errorf("converting chat port: %w", err)
-	}
+	cp := strings.TrimPrefix(chatPort, ":")
 	port, err := strconv.ParseUint(cp, 10, 16)
 
 	a := Annoucment{
