@@ -168,7 +168,6 @@ func (d *Discovery) Peers() []Entry {
 
 // gorutuine to look for peers sending out announcement packets (ignore own packets)
 func (d *Discovery) listen(ctx context.Context) {
-
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: d.groupAddr.Port})
 	if err != nil {
 		d.report(fmt.Errorf("connecting to udp: %w", err))
@@ -195,9 +194,12 @@ func (d *Discovery) listen(ctx context.Context) {
 	ifiCount := 0
 	for _, ifi := range ifis {
 		if err := pc.JoinGroup(&ifi, &net.UDPAddr{IP: d.groupAddr.IP}); err != nil {
+			fmt.Printf("failed too add interface %s to listeners", ifi.Name)
 			d.report(fmt.Errorf("joining networkinterface to group %s: %w", ifi.Name, err))
 			continue
 		}
+		//debug
+		//fmt.Printf("added interface %s to listeners", ifi.Name)
 		ifiCount += 1
 	}
 
@@ -301,10 +303,11 @@ func (d *Discovery) announce(ctx context.Context) {
 						return
 					}
 					d.report(fmt.Errorf("writing packet: %w", err))
+					continue
 				}
+				//debug testing
+				//fmt.Println("sent announcement on interface", i)
 			}
-			//debug testing
-			//fmt.Println("sent announcement")
 		case <-ctx.Done():
 			return
 		}
