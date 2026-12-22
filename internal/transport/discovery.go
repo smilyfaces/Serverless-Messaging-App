@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/ipv4"
 )
 
 type Discovery struct {
@@ -163,7 +165,12 @@ func (d *Discovery) Peers() []Entry {
 
 // gorutuine to look for peers sending out announcement packets (ignore own packets)
 func (d *Discovery) listen(ctx context.Context) {
-	conn, err := net.ListenMulticastUDP("udp4", nil, d.groupAddr)
+	ifi, err := net.InterfaceByName("Wi-Fi")
+	if err != nil {
+		d.report(fmt.Errorf("defining interface: %w", err))
+		return
+	}
+	conn, err := net.ListenMulticastUDP("udp4", ifi, d.groupAddr)
 	if err != nil {
 		d.report(fmt.Errorf("connecting to udp: %w", err))
 		return
@@ -173,6 +180,12 @@ func (d *Discovery) listen(ctx context.Context) {
 		<-ctx.Done()
 		conn.Close()
 	}()
+
+	pc := ipv4.NewPacketConn(conn)
+	if err := pc.SetMulticastLoopback(true); err != nil {
+		d.report(fmt.Errorf("enabling multicast loopback: %w", err))
+		return
+	}
 
 	buffer := make([]byte, 1500)
 	for {
@@ -186,8 +199,10 @@ func (d *Discovery) listen(ctx context.Context) {
 		}
 
 		annoucment, err := decode(buffer[:n])
+		fmt.Println("decoded packet: ", annoucment)
 		if err != nil {
-			//d.report(fmt.Errorf("decoding packet: %w", err)
+			fmt.Println("decoding packet:", err)
+			d.report(fmt.Errorf("decoding packet: %w", err))
 			continue
 		}
 
@@ -214,7 +229,19 @@ func (d *Discovery) listen(ctx context.Context) {
 
 // gorutuine to send out multicast announcements
 func (d *Discovery) announce(ctx context.Context) {
-	conn, err := net.DialUDP("udp4", nil, d.groupAddr)
+	ifi, err := net.InterfaceByName("Wi-Fi")
+	if err != nil {
+		d.report(fmt.Errorf("finding interface: %w", err))
+		return
+	}
+	localIP, err := interfaceIPv4(ifi)
+	if err != nil {
+		d.report(err)
+		return
+	}
+
+	// Binding to the Wi-Fi IP makes Windows send the multicast out Wi-Fi.
+	conn, err := net.DialUDP("udp4", &net.UDPAddr{IP: localIP}, d.groupAddr)
 	if err != nil {
 		d.report(fmt.Errorf("dialing udp: %w", err))
 		return
@@ -234,11 +261,27 @@ func (d *Discovery) announce(ctx context.Context) {
 			if _, err := conn.Write(d.pkt); err != nil || ctx.Err() != nil {
 				d.report(fmt.Errorf("writing packet: %w", err))
 			}
+			fmt.Println("sent announcement")
 		case <-ctx.Done():
 			return
 		}
 
 	}
+}
+
+func interfaceIPv4(ifi *net.Interface) (net.IP, error) {
+	addrs, err := ifi.Addrs()
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range addrs {
+		if ipnet, ok := a.(*net.IPNet); ok {
+			if ip4 := ipnet.IP.To4(); ip4 != nil {
+				return ip4, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("no IPv4 address on %s", ifi.Name)
 }
 
 // report sends err to the error channel without blocking.
